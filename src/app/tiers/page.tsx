@@ -116,6 +116,7 @@ type Overview = {
   resolved: {
     blockedReason: string | null;
     usingDefault?: boolean;
+    planKind?: "plan" | "trial" | "after_trial" | "default" | null;
     tierKeys: string[];
     features: Feature[];
     chatOnPages: string[];
@@ -1050,6 +1051,14 @@ function TiersPageContent() {
               {usingDefault && (
                 <p className="mb-3 text-sm text-gray-600">
                   Base is on for this platform, its tenants, and its users until a tier is assigned.
+                </p>
+              )}
+              {overview.resolved.planKind === "trial" && userId && overview.policies.effective && (
+                <p className="mb-3 text-sm text-gray-600">
+                  The active trial applies to this user. Its clock is{" "}
+                  {STARTS_ON.find((item) => item.value === overview.policies.effective?.startsOn)
+                    ?.label || overview.policies.effective.startsOn}
+                  .
                 </p>
               )}
               {!usingDefault && higherGrant && (
