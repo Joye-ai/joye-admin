@@ -178,7 +178,7 @@ function grantsForFilter(data: Overview, nextTenant: string, nextUser: string) {
   };
   const inForce = data.entitlements.filter((row) => row.inForce);
   const plans = inForce.filter((row) => scopes.includes(row.scope) && !addonRow(row));
-  let plan: { tierKey: string } | null =
+  let plan: Entitlement | { tierKey: string } | null =
     pick(plans.filter((row) => row.source !== "trial")) ||
     pick(plans.filter((row) => row.source === "trial"));
   const addons = inForce.filter((row) => scopes.includes(row.scope) && addonRow(row));
@@ -336,7 +336,7 @@ function TiersPageContent() {
       if (data.timeZone) setTimeZone(data.timeZone);
       const exactScope = nextUser ? "user" : nextTenant ? "tenant" : "platform";
       const { plan, addons } = grantsForFilter(data, nextTenant, nextUser);
-      const ownPlan = plan && plan.scope === exactScope ? plan : null;
+      const ownPlan = plan && "scope" in plan && plan.scope === exactScope ? plan : null;
       const ownAddons = addons.filter((row) => row.scope === exactScope);
       if (ownPlan) {
         setSelectedTier(ownPlan.tierKey);
