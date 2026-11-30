@@ -614,6 +614,7 @@ function TiersPageContent() {
         replaced?: string[];
         updated?: boolean;
         unchanged?: boolean;
+        startsAt?: number;
         endsAt?: number | null;
       }>("/admin/tiers/entitlements", {
         platformKey,
@@ -626,14 +627,15 @@ function TiersPageContent() {
       });
       const name = tiers.find((tier) => tier.key === tierKey)?.name || tierKey;
       const replaced = saved.replaced || [];
+      const from = saved.startsAt ? formatWhen(saved.startsAt, timeZone) : "today";
       const until = saved.endsAt ? formatWhen(saved.endsAt, timeZone) : "it is cancelled";
       const replacedNote = replaced.length
         ? ` ${replaced.join(", ")} ${replaced.length === 1 ? "is" : "are"} no longer in force at this level.`
         : "";
       if (saved.unchanged) {
-        setNotice(`${name} already runs until ${until}.`);
+        setNotice(`${name} already runs from ${from} until ${until}.`);
       } else if (saved.updated) {
-        setNotice(`${name} keeps the same grant. It now runs until ${until}.${replacedNote}`);
+        setNotice(`${name} now runs from ${from} until ${until}.${replacedNote}`);
       } else if (replaced.length) {
         setNotice(`${name} is now the plan.${replacedNote}`);
       } else {
