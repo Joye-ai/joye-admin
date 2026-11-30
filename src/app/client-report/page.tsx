@@ -1367,6 +1367,7 @@ export default function WellbeingAnalyticsPage() {
             organizationId: org._id,
             startDate: chatStartDate,
             endDate: chatEndDate,
+            ...attributeFilters,
           }).catch((err) => {
             console.error(`Chat monthly consumption failed for ${org.name}:`, err);
             return null;
@@ -1468,6 +1469,7 @@ export default function WellbeingAnalyticsPage() {
                     trigger: false,
                     mauLite: true,
                     summaryOnly: true,
+                    ...attributeFilters,
                   },
                 );
                 if (requestId !== requestRef.current) return;
@@ -1726,8 +1728,8 @@ export default function WellbeingAnalyticsPage() {
             </CardHeader>
             <CardContent>
               <p className="mb-3 text-xs text-gray-500">
-                Same columns as Org Analytics. Lifetime / year-to-date MAU (unfiltered by department
-                or location), computed live for Client Report.
+                Same columns as Org Analytics. Lifetime / year-to-date MAU (respects department and
+                location filters), computed live for Client Report.
               </p>
               <div className="max-h-96 overflow-auto">
                 <table className="min-w-full divide-y divide-gray-200 text-sm">
