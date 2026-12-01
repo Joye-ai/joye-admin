@@ -223,9 +223,22 @@ export default function ManageTiersPage() {
 
   const tierByKey = useMemo(() => new Map(tiers.map((tier) => [tier.key, tier])), [tiers]);
   const includesTierKeys = form.addon ? [] : form.includesTierKeys;
-  const inherited = includesTierKeys.flatMap((key) =>
-    (tierByKey.get(key)?.featureKeys || []).map((featureKey) => ({ featureKey, from: key })),
-  );
+  const inherited = useMemo(() => {
+    const rows: { featureKey: string; from: string }[] = [];
+    const seenTiers = new Set<string>();
+    const walk = (keys: string[]) => {
+      for (const key of keys) {
+        if (seenTiers.has(key)) continue;
+        seenTiers.add(key);
+        const tier = tierByKey.get(key);
+        if (!tier) continue;
+        for (const featureKey of tier.featureKeys) rows.push({ featureKey, from: key });
+        walk(tier.includesTierKeys);
+      }
+    };
+    walk(includesTierKeys);
+    return rows;
+  }, [includesTierKeys, tierByKey]);
   const groups = useMemo(() => {
     const map = new Map<string, Feature[]>();
     features.forEach((feature) => {
