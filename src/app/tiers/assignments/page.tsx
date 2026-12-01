@@ -155,8 +155,9 @@ export default function TierAssignmentsPage() {
     if (level !== "all" && row.scope !== level) return false;
     if (status !== "all" && row.status !== status) return false;
     if (includeExpiring && expiringOnly && !row.expiringSoon) return false;
-    if (kind === "entitlement" && (row.kind === "trial_policy" || row.kind === "trial_grant"))
-      return false;
+    if (kind === "plan" && row.kind !== "plan") return false;
+    if (kind === "addon" && row.kind !== "addon") return false;
+    if (kind === "plan_and_addon" && row.kind !== "plan" && row.kind !== "addon") return false;
     if (kind === "trial" && row.kind !== "trial_policy" && row.kind !== "trial_grant") return false;
     if (!tierKey) return true;
     return row.tierKeys.includes(tierKey) || row.postTrialTierKeys.includes(tierKey);
@@ -176,13 +177,17 @@ export default function TierAssignmentsPage() {
       if (!row.platformKey || seen.has(row.platformKey)) return;
       seen.set(row.platformKey, names.get(row.platformKey) || row.platformName || row.platformKey);
     });
+    if (platformKey && !seen.has(platformKey)) {
+      const row = rows.find((item) => item.platformKey === platformKey);
+      seen.set(platformKey, names.get(platformKey) || row?.platformName || platformKey);
+    }
     return [
       { value: "", label: "All platforms" },
       ...Array.from(seen.entries())
         .sort((left, right) => left[1].localeCompare(right[1]))
         .map(([value, label]) => ({ value, label })),
     ];
-  }, [narrowed, platforms]);
+  }, [narrowed, platforms, platformKey, rows]);
 
   const scoped = useMemo(
     () => narrowed.filter((row) => !platformKey || row.platformKey === platformKey),
@@ -195,13 +200,17 @@ export default function TierAssignmentsPage() {
       if (!row.tId || seen.has(row.tId)) return;
       seen.set(row.tId, row.tenantName || row.tId);
     });
+    if (tId && !seen.has(tId)) {
+      const row = rows.find((item) => item.tId === tId);
+      seen.set(tId, row?.tenantName || tId);
+    }
     return [
       { value: "", label: "All tenants" },
       ...Array.from(seen.entries())
         .sort((left, right) => left[1].localeCompare(right[1]))
         .map(([value, label]) => ({ value, label })),
     ];
-  }, [scoped]);
+  }, [scoped, tId, rows]);
 
   const userOptions = useMemo(() => {
     const seen = new Map<string, string>();
@@ -210,34 +219,17 @@ export default function TierAssignmentsPage() {
       if (tId && row.tId !== tId) return;
       seen.set(row.userId, row.userName || row.userId);
     });
+    if (userId && !seen.has(userId)) {
+      const row = rows.find((item) => item.userId === userId);
+      seen.set(userId, row?.userName || userId);
+    }
     return [
       { value: "", label: "All users" },
       ...Array.from(seen.entries())
         .sort((left, right) => left[1].localeCompare(right[1]))
         .map(([value, label]) => ({ value, label })),
     ];
-  }, [scoped, tId]);
-
-  useEffect(() => {
-    if (platformKey && !platformOptions.some((option) => option.value === platformKey)) {
-      setPlatformKey("");
-      setTId("");
-      setUserId("");
-    }
-  }, [platformOptions, platformKey]);
-
-  useEffect(() => {
-    if (tId && !tenantOptions.some((option) => option.value === tId)) {
-      setTId("");
-      setUserId("");
-    }
-  }, [tenantOptions, tId]);
-
-  useEffect(() => {
-    if (userId && !userOptions.some((option) => option.value === userId)) {
-      setUserId("");
-    }
-  }, [userOptions, userId]);
+  }, [scoped, tId, userId, rows]);
 
   const visible = useMemo(
     () =>
@@ -301,7 +293,9 @@ export default function TierAssignmentsPage() {
               onChange={setKind}
               options={[
                 { value: "", label: "Plans, add-ons, and trials" },
-                { value: "entitlement", label: "Plans and add-ons" },
+                { value: "plan", label: "Plan" },
+                { value: "addon", label: "Add-on" },
+                { value: "plan_and_addon", label: "Plans and add-ons" },
                 { value: "trial", label: "Trials" },
               ]}
               placeholder="Plans, add-ons, and trials"
@@ -330,9 +324,6 @@ export default function TierAssignmentsPage() {
               <LevelFilter value={level} onChange={setLevel} />
             </div>
             <div className="md:col-span-2 xl:col-span-4 border-t border-gray-200 pt-4">
-              <p className="mb-3 text-xs font-medium uppercase tracking-wide text-gray-500">
-                Narrow this list
-              </p>
               <div className="grid gap-4 md:grid-cols-3">
                 <SearchableSelect
                   label="Platform"
