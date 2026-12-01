@@ -263,7 +263,7 @@ function TiersPageContent() {
   const [catalogReady, setCatalogReady] = useState(true);
 
   const [selectedTier, setSelectedTier] = useState("");
-  const [selectedAddon, setSelectedAddon] = useState("");
+  const [selectedAddon, setSelectedAddon] = useState<string[]>([]);
   const [startsOn, setStartsOn] = useState(todayInput(DEFAULT_TIME_ZONE));
   const [endsOn, setEndsOn] = useState("");
   const [timeZone, setTimeZone] = useState(DEFAULT_TIME_ZONE);
@@ -314,7 +314,7 @@ function TiersPageContent() {
       if (!nextPlatform) {
         setOverview(null);
         setSelectedTier("");
-        setSelectedAddon("");
+        setSelectedAddon([]);
         setStartsOn(todayInput(timeZone));
         setEndsOn("");
         setSource("admin");
@@ -355,7 +355,7 @@ function TiersPageContent() {
         setEndsOn("");
         setSource("admin");
       }
-      setSelectedAddon(ownAddons.length === 1 ? ownAddons[0].tierKey : "");
+      setSelectedAddon(ownAddons.map((row) => row.tierKey));
       const ownPolicy = nextTenant ? data.policies.tenant : data.policies.platform;
       const shownPolicy = ownPolicy || data.policies.platform;
       if (shownPolicy) {
@@ -435,7 +435,7 @@ function TiersPageContent() {
       setNotice("");
       setError("");
       setSelectedTier("");
-      setSelectedAddon("");
+      setSelectedAddon([]);
       try {
         let orgs: TenantOption[] = [];
         try {
@@ -486,7 +486,7 @@ function TiersPageContent() {
           setTenants([]);
           setUsers([]);
           setSelectedTier("");
-          setSelectedAddon("");
+          setSelectedAddon([]);
           writtenQuery.current = queryKey;
           setError(err instanceof Error ? err.message : "Could not open this assignment");
         }
@@ -507,7 +507,7 @@ function TiersPageContent() {
     setTenants([]);
     setUsers([]);
     setSelectedTier("");
-    setSelectedAddon("");
+    setSelectedAddon([]);
     setNotice("");
     setError("");
     if (!value) {
@@ -536,7 +536,7 @@ function TiersPageContent() {
     setUserId("");
     setUsers([]);
     setSelectedTier("");
-    setSelectedAddon("");
+    setSelectedAddon([]);
     setNotice("");
     setError("");
     if (!value) {
@@ -569,7 +569,7 @@ function TiersPageContent() {
     replaceScopeUrl(platformKey, tId, value);
     setUserId(value);
     setSelectedTier("");
-    setSelectedAddon("");
+    setSelectedAddon([]);
     setNotice("");
     setError("");
     setLoading(true);
@@ -661,8 +661,49 @@ function TiersPageContent() {
     }
   };
 
+  const saveAddons = async (keys: string[]) => {
+    const notes: string[] = [];
+    for (const key of keys) {
+      try {
+        const saved = await saveGrant(key);
+        notes.push(grantNotice(key, saved));
+      } catch (err) {
+        const name = tiers.find((tier) => tier.key === key)?.name || key;
+        const reason = err instanceof Error ? err.message : "Assignment failed";
+        return { notes, failed: `${name} was not saved: ${reason}` };
+      }
+    }
+    return { notes, failed: "" };
+  };
+
+  const assignAddons = async () => {
+    if (!platformKey || selectedAddon.length === 0 || loading) return;
+    if (userId && !tId) {
+      setError("Choose the tenant before assigning a user.");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const result = await saveAddons(selectedAddon);
+      if (result.failed) {
+        setError(
+          result.notes.length ? `${result.notes.join(" ")} ${result.failed}` : result.failed,
+        );
+      } else {
+        setNotice(result.notes.join(" "));
+      }
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Assignment failed");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const assignPlanAndAddon = async () => {
-    if (!platformKey || !selectedTier || !selectedAddon || loading) return;
+    if (!platformKey || !selectedTier || selectedAddon.length === 0 || loading) return;
     if (userId && !tId) {
       setError("Choose the tenant before assigning a user.");
       return;
@@ -672,18 +713,13 @@ function TiersPageContent() {
     setNotice("");
     try {
       const plan = await saveGrant(selectedTier);
-      let addonNote = "";
-      try {
-        const addon = await saveGrant(selectedAddon);
-        addonNote = ` ${grantNotice(selectedAddon, addon)}`;
-      } catch (err) {
-        await refresh();
-        const planName = tiers.find((tier) => tier.key === selectedTier)?.name || selectedTier;
-        const reason = err instanceof Error ? err.message : "Assignment failed";
-        setError(`${planName} was saved. The add-on was not: ${reason}`);
-        return;
+      const result = await saveAddons(selectedAddon);
+      const planNote = grantNotice(selectedTier, plan);
+      if (result.failed) {
+        setError(`${planNote} ${result.notes.join(" ")} ${result.failed}`.trim());
+      } else {
+        setNotice(`${planNote} ${result.notes.join(" ")}`.trim());
       }
-      setNotice(`${grantNotice(selectedTier, plan)}${addonNote}`);
       await refresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Assignment failed");
@@ -886,7 +922,10 @@ function TiersPageContent() {
   const planTiers = visibleTiers.filter((tier) => !isAddonTier(tier));
   const addonTiers = visibleTiers.filter((tier) => isAddonTier(tier));
   const selectedPlan = tierByKey.get(selectedTier);
-  const selectedAddonTier = tierByKey.get(selectedAddon);
+  const selectedAddonTiers = selectedAddon
+    .map((key) => tierByKey.get(key))
+    .filter((tier): tier is Tier => Boolean(tier));
+  const selectedAddonTier = selectedAddonTiers.length === 1 ? selectedAddonTiers[0] : undefined;
   const applicable = overview
     ? grantsForFilter(overview, tId, userId)
     : { plan: null, addons: [] as Entitlement[] };
@@ -1283,8 +1322,7 @@ function TiersPageContent() {
         <div>
           <h2 className="text-lg font-semibold text-gray-900">Add-ons</h2>
           <p className="mt-1 text-sm text-gray-600">
-            An add-on adds one feature beside the plan. It is a separate grant, so choosing one here
-            does not change the selected plan.
+            Choose one or more add-ons. Each stays as its own grant beside the plan.
           </p>
         </div>
         <div className="grid gap-4 lg:grid-cols-2 xl:grid-cols-3">
@@ -1292,7 +1330,7 @@ function TiersPageContent() {
             const added = tier.featureKeys
               .map((key) => featureByKey.get(key))
               .filter(Boolean) as Feature[];
-            const selectedCard = selectedAddon === tier.key;
+            const selectedCard = selectedAddon.includes(tier.key);
             const assignedGrant = applicable.addons.find(
               (row) => row.tierKey === tier.key && row.status === "active",
             );
@@ -1303,12 +1341,20 @@ function TiersPageContent() {
                 role="button"
                 tabIndex={0}
                 onClick={() =>
-                  setSelectedAddon((current) => (current === tier.key ? "" : tier.key))
+                  setSelectedAddon((current) =>
+                    current.includes(tier.key)
+                      ? current.filter((key) => key !== tier.key)
+                      : [...current, tier.key],
+                  )
                 }
                 onKeyDown={(event) => {
                   if (event.key === "Enter" || event.key === " ") {
                     event.preventDefault();
-                    setSelectedAddon((current) => (current === tier.key ? "" : tier.key));
+                    setSelectedAddon((current) =>
+                      current.includes(tier.key)
+                        ? current.filter((key) => key !== tier.key)
+                        : [...current, tier.key],
+                    );
                   }
                 }}
                 className={`flex h-full cursor-pointer flex-col rounded-xl border bg-white p-5 text-left shadow-sm transition ${
@@ -1413,24 +1459,26 @@ function TiersPageContent() {
               </Button>
               <Button
                 variant="outline"
-                disabled={loading || !platformKey || !selectedAddon}
+                disabled={loading || !platformKey || selectedAddon.length === 0}
                 loading={busy}
-                onClick={() => assign(selectedAddon)}
+                onClick={assignAddons}
               >
                 {selectedAddonTier
-                  ? activeAtThisLevel(selectedAddon)
+                  ? activeAtThisLevel(selectedAddonTier.key)
                     ? `Update ${selectedAddonTier.name} end date`
                     : `Assign ${selectedAddonTier.name}`
-                  : "Assign add-on"}
+                  : selectedAddonTiers.length > 1
+                    ? `Save ${selectedAddonTiers.length} add-ons`
+                    : "Assign add-on"}
               </Button>
               <Button
-                disabled={loading || !platformKey || !selectedTier || !selectedAddon}
+                disabled={loading || !platformKey || !selectedTier || selectedAddon.length === 0}
                 loading={busy}
                 onClick={assignPlanAndAddon}
               >
-                {selectedPlan && selectedAddonTier
-                  ? `Save ${selectedPlan.name} and ${selectedAddonTier.name}`
-                  : "Save plan and add-on"}
+                {selectedPlan && selectedAddonTiers.length > 0
+                  ? `Save ${selectedPlan.name} and ${selectedAddonTiers.length === 1 ? selectedAddonTiers[0].name : `${selectedAddonTiers.length} add-ons`}`
+                  : "Save plan and add-ons"}
               </Button>
             </div>
           </CardContent>
