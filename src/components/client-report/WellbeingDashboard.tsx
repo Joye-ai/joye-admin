@@ -223,6 +223,7 @@ export type DashboardChatMonthlyRow = {
   month: number;
   type: string;
   sessionCount: number;
+  uniqueUsers?: number;
 };
 
 export type DashboardMauMonthRow = {
@@ -1029,7 +1030,7 @@ export function WellbeingDashboard({
     return { registered, active, repeat, pct, repeatPct };
   };
 
-  /** Lifetime / year-to-date MAU (unfiltered org summary). */
+  /** Lifetime / year-to-date MAU (same department/location filters as Period when applied). */
   const mau = useMemo(() => sumMauFromRows(orgSummaryRows), [orgSummaryRows]);
 
   /** Selected months + department/location filters. */
@@ -1099,16 +1100,16 @@ export function WellbeingDashboard({
       byPage.set(page, existing);
     }
 
-    // Chat = total User_Chat_session sessions across the same selected months.
-    let lifeCoachSessions = 0;
+    // Chat = unique chat users (same unit as other feature bars), not session count.
+    let chatUsers = 0;
     for (const row of chatMonthlyRows) {
       if (row.year !== year || !topFeatureMonths.has(row.month)) continue;
-      lifeCoachSessions += row.sessionCount || 0;
+      chatUsers += row.uniqueUsers || 0;
     }
-    if (lifeCoachSessions > 0) {
+    if (chatUsers > 0) {
       byPage.set("lifecoach-chat", {
         label: "Chat",
-        users: lifeCoachSessions,
+        users: chatUsers,
         views: 0,
       });
     }
@@ -1164,7 +1165,7 @@ export function WellbeingDashboard({
     };
   }, [wellbeingRows, inSixMonthWindow]);
 
-  /** Personalize adoption over rolling 6 months vs MAU active users. */
+  /** Personalize adoption over rolling 6 months vs filtered MAU active users. */
   const personalize = useMemo(() => {
     let users = 0;
     for (const row of featureRows) {
@@ -1175,11 +1176,12 @@ export function WellbeingDashboard({
       if (key !== "personalize") continue;
       users += row.usersWithFeature || 0;
     }
-    const active = mau.active;
+    // Prefer Period MAU (selected months + filters); fall back to Lifetime MAU.
+    const active = selectedPeriodMau.active > 0 ? selectedPeriodMau.active : mau.active;
     const rawPct = active > 0 ? (users / active) * 100 : null;
     const pct = rawPct == null ? null : Number(Math.min(rawPct, 100).toFixed(1));
     return { users, active, pct };
-  }, [featureRows, inSixMonthWindow, mau.active]);
+  }, [featureRows, inSixMonthWindow, selectedPeriodMau.active, mau.active]);
 
   const latestLabel = selectedMonth ? MONTH_SHORT[selectedMonth - 1] : "—";
 
