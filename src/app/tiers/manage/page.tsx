@@ -64,7 +64,7 @@ const emptyForm = {
   sort: 50,
 };
 
-const PROTECTED_TIER_KEYS = new Set(["base", "premium_1", "premium_2", "premium_3"]);
+const PROTECTED_TIER_KEYS = new Set(["base", "premium_1"]);
 
 function codeFromName(name: string) {
   return name
@@ -257,6 +257,7 @@ export default function ManageTiersPage() {
 
   return (
     <Layout
+      fill
       title="Manage tiers"
       subtitle="Add or remove the features a tier turns on. A tier can also contain another tier."
       actions={
@@ -283,7 +284,7 @@ export default function ManageTiersPage() {
         </div>
       }
     >
-      <div className="space-y-4">
+      <div className="flex h-full min-h-0 flex-col">
         {(error || notice) && (
           <FloatingAlerts>
             {error && (
@@ -311,9 +312,9 @@ export default function ManageTiersPage() {
           </FloatingAlerts>
         )}
 
-        <div className="grid items-start gap-4 lg:grid-cols-[300px_1fr]">
-          <Card padding="sm" className="lg:sticky lg:top-4">
-            <CardHeader>
+        <div className="grid min-h-0 flex-1 grid-rows-2 gap-4 overflow-hidden lg:grid-cols-[300px_minmax(0,1fr)] lg:grid-rows-1">
+          <Card padding="sm" className="flex h-full min-h-0 flex-col overflow-hidden">
+            <CardHeader className="shrink-0">
               <div className="flex items-center justify-between gap-2">
                 <CardTitle>Tiers</CardTitle>
               </div>
@@ -334,7 +335,7 @@ export default function ManageTiersPage() {
                 </Button>
               </div>
             </CardHeader>
-            <CardContent>
+            <CardContent className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
               <div className="space-y-4">
                 {[
                   {
@@ -386,7 +387,7 @@ export default function ManageTiersPage() {
             </CardContent>
           </Card>
 
-          <div className="space-y-4">
+          <div className="h-full min-h-0 space-y-4 overflow-y-auto overscroll-contain pr-1">
             <Card>
               <CardHeader>
                 <CardTitle>

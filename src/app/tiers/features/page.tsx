@@ -182,6 +182,7 @@ export default function ManageFeaturesPage() {
 
   return (
     <Layout
+      fill
       title="Manage features"
       subtitle="Add a feature or update one. A saved key stays fixed, and features are not deleted from here."
       actions={
@@ -200,7 +201,7 @@ export default function ManageFeaturesPage() {
         </Link>
       }
     >
-      <div className="space-y-4">
+      <div className="flex h-full min-h-0 flex-col">
         {(error || notice) && (
           <FloatingAlerts>
             {error && (
@@ -228,9 +229,9 @@ export default function ManageFeaturesPage() {
           </FloatingAlerts>
         )}
 
-        <div className="grid gap-4 lg:grid-cols-[280px_1fr]">
-          <Card padding="sm">
-            <CardHeader>
+        <div className="grid min-h-0 flex-1 grid-rows-2 gap-4 overflow-hidden lg:grid-cols-[280px_minmax(0,1fr)] lg:grid-rows-1">
+          <Card padding="sm" className="flex h-full min-h-0 flex-col overflow-hidden">
+            <CardHeader className="shrink-0">
               <div className="flex items-center justify-between">
                 <CardTitle>Features</CardTitle>
                 <Button
@@ -242,7 +243,7 @@ export default function ManageFeaturesPage() {
                 </Button>
               </div>
             </CardHeader>
-            <CardContent>
+            <CardContent className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
               <div className="space-y-4">
                 {groups.map(([group, items]) => (
                   <div key={group}>
@@ -273,7 +274,7 @@ export default function ManageFeaturesPage() {
             </CardContent>
           </Card>
 
-          <Card>
+          <Card className="h-full min-h-0 overflow-y-auto overscroll-contain">
             <CardHeader>
               <CardTitle>{creating ? "New feature" : form.name || "Feature"}</CardTitle>
             </CardHeader>
