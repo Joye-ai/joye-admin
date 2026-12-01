@@ -16,7 +16,7 @@ import {
   Input,
 } from "@/components/ui";
 import { ROUTES } from "@/constants";
-import { del, get, post } from "@/helpers/api";
+import { get, post } from "@/helpers/api";
 import { useAppSelector } from "@/store";
 
 type Feature = {
@@ -39,17 +39,9 @@ type Tier = {
   active: boolean;
   highlighted: boolean;
   addon?: boolean;
-  entitled?: boolean;
 };
 
 type CatalogResponse = { catalogReady: boolean; features: Feature[]; tiers: Tier[] };
-
-type DeleteResult = {
-  deleted: boolean;
-  retired: boolean;
-  grantCount: number;
-  usedBy: string[];
-};
 
 const emptyForm = {
   key: "",
@@ -63,8 +55,6 @@ const emptyForm = {
   rank: 40,
   sort: 50,
 };
-
-const PROTECTED_TIER_KEYS = new Set(["base", "premium_1"]);
 
 function codeFromName(name: string) {
   return name
@@ -85,7 +75,6 @@ export default function ManageTiersPage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const [confirmRemove, setConfirmRemove] = useState(false);
 
   useEffect(() => {
     if (!isAuthenticated) router.replace(ROUTES.LOGIN);
@@ -114,7 +103,6 @@ export default function ManageTiersPage() {
   }, [isAuthenticated, load]);
 
   const fill = (tier: Tier) => {
-    setConfirmRemove(false);
     setCreating(false);
     setSelectedKey(tier.key);
     setForm({
@@ -132,7 +120,6 @@ export default function ManageTiersPage() {
   };
 
   const startNew = (addon: boolean) => {
-    setConfirmRemove(false);
     setCreating(true);
     setSelectedKey("");
     setForm({ ...emptyForm, addon });
@@ -185,39 +172,6 @@ export default function ManageTiersPage() {
       setError(err instanceof Error ? err.message : "Could not save the tier");
     } finally {
       setBusy(false);
-    }
-  };
-
-  const remove = async () => {
-    if (!form.key || creating || PROTECTED_TIER_KEYS.has(form.key)) return;
-    if (tiers.find((tier) => tier.key === selectedKey)?.entitled) return;
-    setBusy(true);
-    setError("");
-    setNotice("");
-    try {
-      const result = await del<DeleteResult>(`/admin/tiers/${form.key}`);
-      const removedName = form.name;
-      const tier = await load();
-      if (tier) fill(tier);
-      else setForm(emptyForm);
-      if (result.retired) {
-        const where = [
-          result.grantCount
-            ? `${result.grantCount} active grant${result.grantCount === 1 ? "" : "s"}`
-            : "",
-          result.usedBy.length ? `used by ${result.usedBy.join(", ")}` : "",
-        ]
-          .filter(Boolean)
-          .join(", ");
-        setNotice(`${removedName} was retired${where ? ` (${where})` : ""}.`);
-      } else {
-        setNotice(`${removedName} was deleted.`);
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not remove the tier");
-    } finally {
-      setBusy(false);
-      setConfirmRemove(false);
     }
   };
 
@@ -628,7 +582,7 @@ export default function ManageTiersPage() {
                   A retired tier stays in place so existing grants can still be read. It is hidden
                   from new assignments.
                 </p>
-                <div className="mt-4 flex flex-wrap gap-3">
+                <div className="mt-4">
                   <Button
                     disabled={!form.key.trim() || !form.name.trim()}
                     loading={busy}
@@ -636,61 +590,12 @@ export default function ManageTiersPage() {
                   >
                     Save tier
                   </Button>
-                  {!creating && Boolean(selectedKey) && !PROTECTED_TIER_KEYS.has(selectedKey) && (
-                    <Button
-                      variant="outline"
-                      disabled={
-                        busy || Boolean(tiers.find((tier) => tier.key === selectedKey)?.entitled)
-                      }
-                      onClick={() => setConfirmRemove(true)}
-                    >
-                      Remove tier
-                    </Button>
-                  )}
                 </div>
-                {!creating &&
-                  Boolean(selectedKey) &&
-                  !PROTECTED_TIER_KEYS.has(selectedKey) &&
-                  tiers.find((tier) => tier.key === selectedKey)?.entitled && (
-                    <p className="mt-2 text-sm text-gray-600">
-                      This tier is granted to a platform, tenant, or user, so it cannot be removed.
-                    </p>
-                  )}
               </CardContent>
             </Card>
           </div>
         </div>
       </div>
-      {confirmRemove && (
-        <div
-          className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 p-4 sm:items-center"
-          onClick={() => !busy && setConfirmRemove(false)}
-        >
-          <div
-            className="w-full max-w-md rounded-lg bg-white p-5 shadow-lg"
-            onClick={(event) => event.stopPropagation()}
-            role="dialog"
-            aria-label="Remove tier"
-          >
-            <h3 className="text-lg font-semibold text-gray-900">Remove {form.name || form.key}?</h3>
-            <p className="mt-2 text-sm text-gray-600">
-              This deletes the tier. It is not granted to any platform, tenant, or user.
-            </p>
-            <div className="mt-5 flex justify-end gap-3">
-              <Button variant="outline" disabled={busy} onClick={() => setConfirmRemove(false)}>
-                Cancel
-              </Button>
-              <Button
-                className="!bg-red-600 !text-white hover:!bg-red-700"
-                loading={busy}
-                onClick={remove}
-              >
-                Remove
-              </Button>
-            </div>
-          </div>
-        </div>
-      )}
     </Layout>
   );
 }

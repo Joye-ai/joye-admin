@@ -53,6 +53,8 @@ type AssignmentsResponse = {
   assignments: Assignment[];
 };
 
+type PlatformOption = { key: string; name: string };
+
 const KIND_LABEL: Record<Assignment["kind"], string> = {
   plan: "Plan",
   addon: "Add-on",
@@ -81,9 +83,13 @@ export default function TierAssignmentsPage() {
   const router = useRouter();
   const isAuthenticated = useAppSelector((state) => state.auth.isAuthenticated);
   const [rows, setRows] = useState<Assignment[]>([]);
+  const [platforms, setPlatforms] = useState<PlatformOption[]>([]);
   const [soonDays, setSoonDays] = useState(15);
   const [trialSoonDays, setTrialSoonDays] = useState(3);
   const [timeZone, setTimeZone] = useState(DEFAULT_TIME_ZONE);
+  const [platformKey, setPlatformKey] = useState("");
+  const [tId, setTId] = useState("");
+  const [userId, setUserId] = useState("");
   const [tierKey, setTierKey] = useState("");
   const [kind, setKind] = useState("");
   const [status, setStatus] = useState("active");
@@ -102,9 +108,13 @@ export default function TierAssignmentsPage() {
     (async () => {
       setLoading(true);
       try {
-        const data = await get<AssignmentsResponse>("/admin/tiers/assignments");
+        const [data, platformData] = await Promise.all([
+          get<AssignmentsResponse>("/admin/tiers/assignments"),
+          get<PlatformOption[]>("/admin/platform-data").catch(() => [] as PlatformOption[]),
+        ]);
         if (cancelled) return;
         setRows(data.assignments || []);
+        setPlatforms(platformData || []);
         setSoonDays(data.expiringSoonDays || 15);
         setTrialSoonDays(data.trialExpiringSoonDays || 3);
         if (data.timeZone) setTimeZone(data.timeZone);
@@ -141,7 +151,7 @@ export default function TierAssignmentsPage() {
     ];
   }, [rows]);
 
-  const matches = (row: Assignment, includeExpiring: boolean) => {
+  const matchesPrimary = (row: Assignment, includeExpiring: boolean) => {
     if (level !== "all" && row.scope !== level) return false;
     if (status !== "all" && row.status !== status) return false;
     if (includeExpiring && expiringOnly && !row.expiringSoon) return false;
@@ -152,12 +162,100 @@ export default function TierAssignmentsPage() {
     return row.tierKeys.includes(tierKey) || row.postTrialTierKeys.includes(tierKey);
   };
 
-  const visible = useMemo(
-    () => rows.filter((row) => matches(row, true)),
+  const narrowed = useMemo(
+    () => rows.filter((row) => matchesPrimary(row, true)),
     [rows, tierKey, kind, status, expiringOnly, level],
   );
 
-  const expiringCount = rows.filter((row) => row.expiringSoon && matches(row, false)).length;
+  const platformOptions = useMemo(() => {
+    const names = new Map(
+      platforms.map((platform) => [platform.key, platform.name || platform.key]),
+    );
+    const seen = new Map<string, string>();
+    narrowed.forEach((row) => {
+      if (!row.platformKey || seen.has(row.platformKey)) return;
+      seen.set(row.platformKey, names.get(row.platformKey) || row.platformName || row.platformKey);
+    });
+    return [
+      { value: "", label: "All platforms" },
+      ...Array.from(seen.entries())
+        .sort((left, right) => left[1].localeCompare(right[1]))
+        .map(([value, label]) => ({ value, label })),
+    ];
+  }, [narrowed, platforms]);
+
+  const scoped = useMemo(
+    () => narrowed.filter((row) => !platformKey || row.platformKey === platformKey),
+    [narrowed, platformKey],
+  );
+
+  const tenantOptions = useMemo(() => {
+    const seen = new Map<string, string>();
+    scoped.forEach((row) => {
+      if (!row.tId || seen.has(row.tId)) return;
+      seen.set(row.tId, row.tenantName || row.tId);
+    });
+    return [
+      { value: "", label: "All tenants" },
+      ...Array.from(seen.entries())
+        .sort((left, right) => left[1].localeCompare(right[1]))
+        .map(([value, label]) => ({ value, label })),
+    ];
+  }, [scoped]);
+
+  const userOptions = useMemo(() => {
+    const seen = new Map<string, string>();
+    scoped.forEach((row) => {
+      if (!row.userId || seen.has(row.userId)) return;
+      if (tId && row.tId !== tId) return;
+      seen.set(row.userId, row.userName || row.userId);
+    });
+    return [
+      { value: "", label: "All users" },
+      ...Array.from(seen.entries())
+        .sort((left, right) => left[1].localeCompare(right[1]))
+        .map(([value, label]) => ({ value, label })),
+    ];
+  }, [scoped, tId]);
+
+  useEffect(() => {
+    if (platformKey && !platformOptions.some((option) => option.value === platformKey)) {
+      setPlatformKey("");
+      setTId("");
+      setUserId("");
+    }
+  }, [platformOptions, platformKey]);
+
+  useEffect(() => {
+    if (tId && !tenantOptions.some((option) => option.value === tId)) {
+      setTId("");
+      setUserId("");
+    }
+  }, [tenantOptions, tId]);
+
+  useEffect(() => {
+    if (userId && !userOptions.some((option) => option.value === userId)) {
+      setUserId("");
+    }
+  }, [userOptions, userId]);
+
+  const visible = useMemo(
+    () =>
+      scoped.filter((row) => {
+        if (tId && row.tId !== tId) return false;
+        if (userId && row.userId !== userId) return false;
+        return true;
+      }),
+    [scoped, tId, userId],
+  );
+
+  const expiringCount = rows.filter((row) => {
+    if (!row.expiringSoon || !matchesPrimary(row, false)) return false;
+    if (platformKey && row.platformKey !== platformKey) return false;
+    if (tId && row.tId !== tId) return false;
+    if (userId && row.userId !== userId) return false;
+    return true;
+  }).length;
 
   return (
     <Layout
@@ -230,6 +328,44 @@ export default function TierAssignmentsPage() {
             </label>
             <div className="md:col-span-2 xl:col-span-4">
               <LevelFilter value={level} onChange={setLevel} />
+            </div>
+            <div className="md:col-span-2 xl:col-span-4 border-t border-gray-200 pt-4">
+              <p className="mb-3 text-xs font-medium uppercase tracking-wide text-gray-500">
+                Narrow this list
+              </p>
+              <div className="grid gap-4 md:grid-cols-3">
+                <SearchableSelect
+                  label="Platform"
+                  value={platformKey}
+                  onChange={(value) => {
+                    setPlatformKey(value);
+                    setTId("");
+                    setUserId("");
+                  }}
+                  options={platformOptions}
+                  placeholder="All platforms"
+                />
+                <SearchableSelect
+                  label="Tenant"
+                  value={tId}
+                  onChange={(value) => {
+                    setTId(value);
+                    setUserId("");
+                  }}
+                  options={tenantOptions}
+                  placeholder="All tenants"
+                  emptyMessage="No tenants in this list"
+                />
+                <SearchableSelect
+                  label="User"
+                  value={userId}
+                  onChange={setUserId}
+                  options={tId ? userOptions : []}
+                  placeholder={tId ? "All users" : "Select a tenant first"}
+                  disabled={!tId}
+                  emptyMessage="No users in this list"
+                />
+              </div>
             </div>
           </CardContent>
         </Card>
