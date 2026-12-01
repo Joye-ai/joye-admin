@@ -601,6 +601,46 @@ function TiersPageContent() {
     }
   };
 
+  const saveGrant = (tierKey: string) =>
+    post<{
+      replaced?: string[];
+      updated?: boolean;
+      unchanged?: boolean;
+      startsAt?: number;
+      endsAt?: number | null;
+    }>("/admin/tiers/entitlements", {
+      platformKey,
+      tId: tId || undefined,
+      userId: userId || undefined,
+      tierKey,
+      startsAt: startOfIstDay(startsOn || todayInput(timeZone), timeZone),
+      endsAt: endsOn ? endOfIstDay(endsOn, timeZone) : undefined,
+      source,
+    });
+
+  const grantNotice = (
+    tierKey: string,
+    saved: {
+      replaced?: string[];
+      updated?: boolean;
+      unchanged?: boolean;
+      startsAt?: number;
+      endsAt?: number | null;
+    },
+  ) => {
+    const name = tiers.find((tier) => tier.key === tierKey)?.name || tierKey;
+    const replaced = saved.replaced || [];
+    const from = saved.startsAt ? formatWhen(saved.startsAt, timeZone) : "today";
+    const until = saved.endsAt ? formatWhen(saved.endsAt, timeZone) : "it is cancelled";
+    const replacedNote = replaced.length
+      ? ` ${replaced.join(", ")} ${replaced.length === 1 ? "is" : "are"} no longer in force at this level.`
+      : "";
+    if (saved.unchanged) return `${name} already runs from ${from} until ${until}.`;
+    if (saved.updated) return `${name} now runs from ${from} until ${until}.${replacedNote}`;
+    if (replaced.length) return `${name} is now the plan.${replacedNote}`;
+    return `${name} saved as its own grant.`;
+  };
+
   const assign = async (tierKey: string) => {
     if (!platformKey || !tierKey || loading) return;
     if (userId && !tId) {
@@ -611,37 +651,39 @@ function TiersPageContent() {
     setError("");
     setNotice("");
     try {
-      const saved = await post<{
-        replaced?: string[];
-        updated?: boolean;
-        unchanged?: boolean;
-        startsAt?: number;
-        endsAt?: number | null;
-      }>("/admin/tiers/entitlements", {
-        platformKey,
-        tId: tId || undefined,
-        userId: userId || undefined,
-        tierKey,
-        startsAt: startOfIstDay(startsOn || todayInput(timeZone), timeZone),
-        endsAt: endsOn ? endOfIstDay(endsOn, timeZone) : undefined,
-        source,
-      });
-      const name = tiers.find((tier) => tier.key === tierKey)?.name || tierKey;
-      const replaced = saved.replaced || [];
-      const from = saved.startsAt ? formatWhen(saved.startsAt, timeZone) : "today";
-      const until = saved.endsAt ? formatWhen(saved.endsAt, timeZone) : "it is cancelled";
-      const replacedNote = replaced.length
-        ? ` ${replaced.join(", ")} ${replaced.length === 1 ? "is" : "are"} no longer in force at this level.`
-        : "";
-      if (saved.unchanged) {
-        setNotice(`${name} already runs from ${from} until ${until}.`);
-      } else if (saved.updated) {
-        setNotice(`${name} now runs from ${from} until ${until}.${replacedNote}`);
-      } else if (replaced.length) {
-        setNotice(`${name} is now the plan.${replacedNote}`);
-      } else {
-        setNotice(`${name} saved as its own grant.`);
+      const saved = await saveGrant(tierKey);
+      setNotice(grantNotice(tierKey, saved));
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Assignment failed");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const assignPlanAndAddon = async () => {
+    if (!platformKey || !selectedTier || !selectedAddon || loading) return;
+    if (userId && !tId) {
+      setError("Choose the tenant before assigning a user.");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const plan = await saveGrant(selectedTier);
+      let addonNote = "";
+      try {
+        const addon = await saveGrant(selectedAddon);
+        addonNote = ` ${grantNotice(selectedAddon, addon)}`;
+      } catch (err) {
+        await refresh();
+        const planName = tiers.find((tier) => tier.key === selectedTier)?.name || selectedTier;
+        const reason = err instanceof Error ? err.message : "Assignment failed";
+        setError(`${planName} was saved. The add-on was not: ${reason}`);
+        return;
       }
+      setNotice(`${grantNotice(selectedTier, plan)}${addonNote}`);
       await refresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Assignment failed");
@@ -1380,6 +1422,15 @@ function TiersPageContent() {
                     ? `Update ${selectedAddonTier.name} end date`
                     : `Assign ${selectedAddonTier.name}`
                   : "Assign add-on"}
+              </Button>
+              <Button
+                disabled={loading || !platformKey || !selectedTier || !selectedAddon}
+                loading={busy}
+                onClick={assignPlanAndAddon}
+              >
+                {selectedPlan && selectedAddonTier
+                  ? `Save ${selectedPlan.name} and ${selectedAddonTier.name}`
+                  : "Save plan and add-on"}
               </Button>
             </div>
           </CardContent>
