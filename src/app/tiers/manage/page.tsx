@@ -128,12 +128,19 @@ export default function ManageTiersPage() {
   };
 
   const toggleFeature = (key: string) => {
-    setForm((current) => ({
-      ...current,
-      featureKeys: current.featureKeys.includes(key)
+    setForm((current) => {
+      const selected = current.featureKeys.includes(key);
+      let featureKeys = selected
         ? current.featureKeys.filter((item) => item !== key)
-        : [...current.featureKeys, key],
-    }));
+        : [...current.featureKeys, key];
+      if (!selected && key === "transformation" && !featureKeys.includes("superpower")) {
+        featureKeys = [...featureKeys, "superpower"];
+      }
+      if (selected && key === "superpower") {
+        featureKeys = featureKeys.filter((item) => item !== "transformation");
+      }
+      return { ...current, featureKeys };
+    });
   };
 
   const toggleContains = (key: string) => {
@@ -543,6 +550,12 @@ export default function ManageTiersPage() {
                                   {feature.active && feature.chatAvailable && (
                                     <span className="ml-2 text-xs text-[#1f00a3]">
                                       Chat on page
+                                    </span>
+                                  )}
+                                  {feature.key === "transformation" && (
+                                    <span className="mt-0.5 block text-xs text-gray-500">
+                                      Also turns on Superpower (Resilience). Turning that off turns
+                                      this off.
                                     </span>
                                   )}
                                   {fromParent && !on && (
