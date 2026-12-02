@@ -1044,6 +1044,18 @@ function TiersPageContent() {
   const visibleTiers = tiers.filter((tier) => showRetired || tier.active);
   const planTiers = visibleTiers.filter((tier) => !isAddonTier(tier));
   const addonTiers = visibleTiers.filter((tier) => isAddonTier(tier));
+  const programFeatureOrder = ["superpower", "inclusion", "transformation", "jumpstart"];
+  const programRank = (tier: Tier) =>
+    programFeatureOrder.findIndex((feature) => grantsFeature(tier.key, feature));
+  const programAddons = addonTiers
+    .filter((tier) => programRank(tier) >= 0)
+    .sort(
+      (left, right) =>
+        programRank(left) - programRank(right) ||
+        left.sort - right.sort ||
+        left.name.localeCompare(right.name),
+    );
+  const otherAddons = addonTiers.filter((tier) => programRank(tier) < 0);
   const selectedPlan = tierByKey.get(selectedTier);
   const selectedAddonTiers = selectedAddon
     .map((key) => tierByKey.get(key))
@@ -1136,6 +1148,70 @@ function TiersPageContent() {
         : tId
           ? "Platform, this tenant, and its users. Newest change first."
           : "This platform, including every tenant and user. Newest change first.";
+
+  const addonCard = (tier: Tier) => {
+    const added = tier.featureKeys.map((key) => featureByKey.get(key)).filter(Boolean) as Feature[];
+    const selectedCard = selectedAddon.includes(tier.key);
+    const assignedGrant = applicable.addons.find(
+      (row) => row.tierKey === tier.key && row.status === "active",
+    );
+    const inForce = Boolean(assignedGrant);
+    return (
+      <div
+        key={tier.key}
+        role="button"
+        tabIndex={0}
+        onClick={() => changeAddon(tier.key)}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            changeAddon(tier.key);
+          }
+        }}
+        className={`flex h-full cursor-pointer flex-col rounded-xl border bg-white p-5 text-left shadow-sm transition ${
+          selectedCard
+            ? "border-[#1f00a3] ring-2 ring-[#1f00a3]"
+            : "border-gray-200 hover:border-[#1f00a3]/40"
+        } ${tier.active ? "" : "opacity-60"}`}
+      >
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <p className="text-lg font-semibold text-gray-900">{tier.name}</p>
+            <p className="mt-1 text-sm text-gray-600">{tier.description}</p>
+          </div>
+          <div className="flex shrink-0 flex-col items-end gap-2">
+            {inForce && (
+              <span className="rounded-full bg-green-100 px-2 py-1 text-[10px] font-semibold uppercase tracking-wide text-green-800">
+                In force
+              </span>
+            )}
+            {assignedGrant && (
+              <Button
+                size="sm"
+                variant="outline"
+                className="!border-red-200 !text-red-700 hover:!bg-red-50"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  setPendingCancel(assignedGrant);
+                }}
+              >
+                Remove
+                {assignedGrant.scope === exactScope ? "" : ` ${assignedGrant.scope} grant`}
+              </Button>
+            )}
+          </div>
+        </div>
+        <ul className="mt-3 space-y-1.5">
+          {added.map((feature) => (
+            <li key={feature.key} className="flex items-start gap-2 text-sm text-gray-800">
+              <span className="mt-0.5 text-[#1f00a3]">✓</span>
+              <span>{feature.name}</span>
+            </li>
+          ))}
+        </ul>
+      </div>
+    );
+  };
 
   return (
     <Layout
