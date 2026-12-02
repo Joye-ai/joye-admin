@@ -151,6 +151,45 @@ function isAddonTier(tier?: { key: string; addon?: boolean } | null) {
   return Boolean(tier?.addon) || Boolean(tier?.key.endsWith("_addon"));
 }
 
+function grantStillOpen(row: Entitlement, now: number) {
+  return row.status === "active" && !(row.endsAt && row.endsAt > 0 && row.endsAt <= now);
+}
+
+function grantInForce(row: Entitlement, now: number) {
+  return grantStillOpen(row, now) && (!row.startsAt || row.startsAt <= now);
+}
+
+function assignmentCovers(outer: Entitlement, inner: Entitlement) {
+  if (!outer.tId && !outer.userId) return true;
+  if (!outer.userId) return Boolean(inner.tId) && outer.tId === inner.tId;
+  return Boolean(inner.userId) && outer.tId === inner.tId && outer.userId === inner.userId;
+}
+
+function transformationRemovedWith(
+  cancelled: Entitlement,
+  rows: Entitlement[],
+  grants: (tierKey: string, feature: string) => boolean,
+  now = Date.now(),
+) {
+  if (!grants(cancelled.tierKey, "superpower")) return [];
+  const others = rows.filter((row) => row.id !== cancelled.id);
+  const remaining = others.filter(
+    (row) => row.status === "active" && grants(row.tierKey, "superpower"),
+  );
+  return others.filter((row) => {
+    if (!grantStillOpen(row, now)) return false;
+    if (!grants(row.tierKey, "transformation") || grants(row.tierKey, "superpower")) return false;
+    return !remaining.some((resilience) => {
+      if (!grantStillOpen(resilience, now) || !assignmentCovers(resilience, row)) return false;
+      if (grantInForce(row, now)) return grantInForce(resilience, now);
+      const start = row.startsAt && row.startsAt > now ? row.startsAt : now;
+      if (resilience.startsAt && resilience.startsAt > start) return false;
+      if (resilience.endsAt && resilience.endsAt > 0 && resilience.endsAt <= start) return false;
+      return true;
+    });
+  });
+}
+
 function grantsForFilter(data: Overview, nextTenant: string, nextUser: string) {
   const now = Date.now();
   const scopes: Array<Entitlement["scope"]> = nextUser
@@ -678,6 +717,20 @@ function TiersPageContent() {
     );
   };
 
+  const grantsFeature = (tierKey: string, feature: string) =>
+    tierGrantsFeature(
+      tiers.find((tier) => tier.key === tierKey),
+      feature,
+    );
+  const removedWithSuperpower = pendingCancel
+    ? transformationRemovedWith(pendingCancel, overview?.entitlements || [], grantsFeature)
+    : [];
+  const removalPreviewIncomplete = Boolean(
+    pendingCancel &&
+      grantsFeature(pendingCancel.tierKey, "superpower") &&
+      ((pendingCancel.scope === "platform" && tId) || (pendingCancel.scope === "tenant" && userId)),
+  );
+
   const changeAddon = (key: string) => {
     setSelectedAddon((current) => {
       const adding = !current.includes(key);
@@ -797,8 +850,15 @@ function TiersPageContent() {
     setBusy(true);
     setError("");
     try {
-      await patch(`/admin/tiers/entitlements/${row.id}`, { status: "cancelled" });
-      setNotice("Assignment cancelled.");
+      const saved = await patch<{ alsoCancelled?: Array<{ name: string }> }>(
+        `/admin/tiers/entitlements/${row.id}`,
+        { status: "cancelled" },
+      );
+      setNotice(
+        saved.alsoCancelled?.length
+          ? "Assignment cancelled. Transformation was removed as well."
+          : "Assignment cancelled.",
+      );
       await refresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not cancel");
@@ -1383,82 +1443,35 @@ function TiersPageContent() {
         </div>
 
         <div>
-          <h2 className="text-lg font-semibold text-gray-900">Add-ons</h2>
+          <h2 className="text-lg font-semibold text-gray-900">Programs</h2>
           <p className="mt-1 text-sm text-gray-600">
-            Choose one or more add-ons. Each stays as its own grant beside the plan. Choosing
-            Transformation also selects Superpower (Resilience) when that feature is not already on.
+            Superpower, Inclusion, Transformation, then Jumpstart. Each stays as its own grant
+            beside the plan. Choosing Transformation also selects Superpower (Resilience) when that
+            feature is not already on. Removing Superpower also removes Transformation.
           </p>
         </div>
         <div className="grid gap-4 lg:grid-cols-2 xl:grid-cols-3">
-          {addonTiers.map((tier) => {
-            const added = tier.featureKeys
-              .map((key) => featureByKey.get(key))
-              .filter(Boolean) as Feature[];
-            const selectedCard = selectedAddon.includes(tier.key);
-            const assignedGrant = applicable.addons.find(
-              (row) => row.tierKey === tier.key && row.status === "active",
-            );
-            const inForce = Boolean(assignedGrant);
-            return (
-              <div
-                key={tier.key}
-                role="button"
-                tabIndex={0}
-                onClick={() => changeAddon(tier.key)}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter" || event.key === " ") {
-                    event.preventDefault();
-                    changeAddon(tier.key);
-                  }
-                }}
-                className={`flex h-full cursor-pointer flex-col rounded-xl border bg-white p-5 text-left shadow-sm transition ${
-                  selectedCard
-                    ? "border-[#1f00a3] ring-2 ring-[#1f00a3]"
-                    : "border-gray-200 hover:border-[#1f00a3]/40"
-                } ${tier.active ? "" : "opacity-60"}`}
-              >
-                <div className="flex items-start justify-between gap-3">
-                  <div>
-                    <p className="text-lg font-semibold text-gray-900">{tier.name}</p>
-                    <p className="mt-1 text-sm text-gray-600">{tier.description}</p>
-                  </div>
-                  <div className="flex shrink-0 flex-col items-end gap-2">
-                    {inForce && (
-                      <span className="rounded-full bg-green-100 px-2 py-1 text-[10px] font-semibold uppercase tracking-wide text-green-800">
-                        In force
-                      </span>
-                    )}
-                    {assignedGrant && (
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        className="!border-red-200 !text-red-700 hover:!bg-red-50"
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          setPendingCancel(assignedGrant);
-                        }}
-                      >
-                        Remove
-                        {assignedGrant.scope === exactScope ? "" : ` ${assignedGrant.scope} grant`}
-                      </Button>
-                    )}
-                  </div>
-                </div>
-                <ul className="mt-3 space-y-1.5">
-                  {added.map((feature) => (
-                    <li key={feature.key} className="flex items-start gap-2 text-sm text-gray-800">
-                      <span className="mt-0.5 text-[#1f00a3]">✓</span>
-                      <span>{feature.name}</span>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            );
-          })}
-          {addonTiers.length === 0 && (
+          {programAddons.map((tier) => addonCard(tier))}
+          {programAddons.length === 0 && addonTiers.length === 0 && (
             <p className="text-sm text-gray-600">No add-ons in the catalog.</p>
           )}
+          {programAddons.length === 0 && addonTiers.length > 0 && (
+            <p className="text-sm text-gray-600">No program add-ons in the catalog.</p>
+          )}
         </div>
+        {otherAddons.length > 0 && (
+          <>
+            <div>
+              <h2 className="text-lg font-semibold text-gray-900">Other add-ons</h2>
+              <p className="mt-1 text-sm text-gray-600">
+                These add-ons stay as their own grants beside the plan.
+              </p>
+            </div>
+            <div className="grid gap-4 lg:grid-cols-2 xl:grid-cols-3">
+              {otherAddons.map((tier) => addonCard(tier))}
+            </div>
+          </>
+        )}
 
         <Card>
           <CardHeader>
@@ -1928,6 +1941,34 @@ function TiersPageContent() {
             <p className="mt-2 text-sm text-gray-600">
               This stops the {pendingCancel.scope} grant. The plan or add-on stays in the catalog.
             </p>
+            {(removedWithSuperpower.length > 0 || removalPreviewIncomplete) && (
+              <div className="mt-3 rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-900">
+                <p>
+                  Transformation will also be removed. It stays closed without Superpower
+                  (Resilience).
+                </p>
+                {removedWithSuperpower.length > 0 && (
+                  <ul className="mt-2 list-disc pl-5">
+                    {removedWithSuperpower.map((row) => (
+                      <li key={row.id}>
+                        {tierByKey.get(row.tierKey)?.name || row.tierKey}
+                        {row.assigneeName
+                          ? ` · ${row.assigneeName}`
+                          : row.scope === "platform"
+                            ? " · Platform"
+                            : ""}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {removalPreviewIncomplete && (
+                  <p className="mt-2">
+                    Transformation grants outside this view that would be left without Superpower
+                    (Resilience) are removed too.
+                  </p>
+                )}
+              </div>
+            )}
             <div className="mt-5 flex justify-end gap-3">
               <Button variant="outline" disabled={busy} onClick={() => setPendingCancel(null)}>
                 Keep assignment
@@ -1937,7 +1978,9 @@ function TiersPageContent() {
                 loading={busy}
                 onClick={cancelAssignment}
               >
-                Cancel assignment
+                {removedWithSuperpower.length > 0 || removalPreviewIncomplete
+                  ? "Remove both"
+                  : "Cancel assignment"}
               </Button>
             </div>
           </div>
