@@ -661,9 +661,72 @@ function TiersPageContent() {
     }
   };
 
+  const tierGrantsFeature = (
+    tier: Tier | undefined,
+    feature: string,
+    seen = new Set<string>(),
+  ): boolean => {
+    if (!tier || seen.has(tier.key)) return false;
+    seen.add(tier.key);
+    if (tier.featureKeys.includes(feature)) return true;
+    return tier.includesTierKeys.some((key) =>
+      tierGrantsFeature(
+        tiers.find((item) => item.key === key),
+        feature,
+        seen,
+      ),
+    );
+  };
+
+  const changeAddon = (key: string) => {
+    setSelectedAddon((current) => {
+      const adding = !current.includes(key);
+      let next = adding ? [...current, key] : current.filter((item) => item !== key);
+      const grants = (tierKey: string, feature: string) =>
+        tierGrantsFeature(
+          tiers.find((tier) => tier.key === tierKey),
+          feature,
+        );
+      const resilienceAlreadyOn = () =>
+        Boolean(overview?.resolved.features.some((feature) => feature.key === "superpower")) ||
+        next.some((tierKey) => grants(tierKey, "superpower"));
+      if (adding && grants(key, "transformation") && !resilienceAlreadyOn()) {
+        const resilience = tiers.find(
+          (tier) =>
+            isAddonTier(tier) &&
+            tier.active &&
+            grants(tier.key, "superpower") &&
+            !grants(tier.key, "transformation"),
+        );
+        if (resilience && !next.includes(resilience.key)) next = [...next, resilience.key];
+      }
+      if (
+        !adding &&
+        grants(key, "superpower") &&
+        !grants(key, "transformation") &&
+        !resilienceAlreadyOn()
+      ) {
+        next = next.filter((tierKey) => !grants(tierKey, "transformation"));
+      }
+      return next;
+    });
+  };
+
   const saveAddons = async (keys: string[]) => {
     const notes: string[] = [];
-    for (const key of keys) {
+    const ordered = [...keys].sort((left, right) => {
+      const transformationOnly = (key: string) =>
+        tierGrantsFeature(
+          tiers.find((tier) => tier.key === key),
+          "transformation",
+        ) &&
+        !tierGrantsFeature(
+          tiers.find((tier) => tier.key === key),
+          "superpower",
+        );
+      return Number(transformationOnly(left)) - Number(transformationOnly(right));
+    });
+    for (const key of ordered) {
       try {
         const saved = await saveGrant(key);
         notes.push(grantNotice(key, saved));
@@ -1322,7 +1385,8 @@ function TiersPageContent() {
         <div>
           <h2 className="text-lg font-semibold text-gray-900">Add-ons</h2>
           <p className="mt-1 text-sm text-gray-600">
-            Choose one or more add-ons. Each stays as its own grant beside the plan.
+            Choose one or more add-ons. Each stays as its own grant beside the plan. Choosing
+            Transformation also selects Superpower (Resilience) when that feature is not already on.
           </p>
         </div>
         <div className="grid gap-4 lg:grid-cols-2 xl:grid-cols-3">
@@ -1340,21 +1404,11 @@ function TiersPageContent() {
                 key={tier.key}
                 role="button"
                 tabIndex={0}
-                onClick={() =>
-                  setSelectedAddon((current) =>
-                    current.includes(tier.key)
-                      ? current.filter((key) => key !== tier.key)
-                      : [...current, tier.key],
-                  )
-                }
+                onClick={() => changeAddon(tier.key)}
                 onKeyDown={(event) => {
                   if (event.key === "Enter" || event.key === " ") {
                     event.preventDefault();
-                    setSelectedAddon((current) =>
-                      current.includes(tier.key)
-                        ? current.filter((key) => key !== tier.key)
-                        : [...current, tier.key],
-                    );
+                    changeAddon(tier.key);
                   }
                 }}
                 className={`flex h-full cursor-pointer flex-col rounded-xl border bg-white p-5 text-left shadow-sm transition ${
