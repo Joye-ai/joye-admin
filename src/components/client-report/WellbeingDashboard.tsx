@@ -232,6 +232,13 @@ export type DashboardMauMonthRow = {
   activeUsers: number;
 };
 
+/** Period-weighted WI bar for Type 3 department/location charts. */
+export type DashboardWiBar = {
+  label: string;
+  wellbeingIndex: number;
+  totalCount?: number;
+};
+
 type Props = {
   year: number;
   months: number[];
@@ -245,6 +252,10 @@ type Props = {
   orgPeriodSummaryRows?: DashboardSummaryRow[];
   chatMonthlyRows?: DashboardChatMonthlyRow[];
   mauMonthlyRows?: DashboardMauMonthRow[];
+  /** Type 3: department-wise period WI bars. */
+  departmentWiBars?: DashboardWiBar[];
+  /** Type 3: location-wise period WI bars. */
+  locationWiBars?: DashboardWiBar[];
 };
 
 function formatMonthsTenure(year: number, months: number[]): string {
@@ -355,9 +366,87 @@ function driverPctBarColor(pctAtOrAbove7: number | null): string {
   return "#16a34a";
 }
 
+type ChartInfoTip = {
+  record: string;
+  fields: string;
+  tenure: string;
+  formula: string;
+  note?: string;
+};
+
+function chartInfoAriaLabel(info: ChartInfoTip): string {
+  return [
+    `Record: ${info.record}`,
+    `Fields: ${info.fields}`,
+    `Tenure: ${info.tenure}`,
+    `Formula: ${info.formula}`,
+    info.note ? `Note: ${info.note}` : null,
+  ]
+    .filter(Boolean)
+    .join(". ");
+}
+
+/** Hover/focus “i” tip describing where a chart’s numbers come from. */
+function ChartInfoIcon({ info }: { info: ChartInfoTip }) {
+  const [tip, setTip] = useState<{ top: number; left: number } | null>(null);
+
+  const placeTip = (el: HTMLElement) => {
+    const rect = el.getBoundingClientRect();
+    const width = 320;
+    const padding = 8;
+    const centerX = rect.left + rect.width / 2;
+    const left = Math.min(
+      Math.max(centerX, padding + width / 2),
+      window.innerWidth - padding - width / 2,
+    );
+    setTip({ top: rect.bottom + 6, left });
+  };
+
+  const rows: Array<{ label: string; value: string }> = [
+    { label: "Record", value: info.record },
+    { label: "Fields", value: info.fields },
+    { label: "Tenure", value: info.tenure },
+    { label: "Formula", value: info.formula },
+  ];
+  if (info.note) rows.push({ label: "Note", value: info.note });
+
+  return (
+    <span className="relative ml-1 inline-flex align-middle">
+      <button
+        type="button"
+        className="inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full border border-slate-400 text-[9px] font-bold leading-none text-slate-500 opacity-70 hover:opacity-100 focus:opacity-100 focus:outline-none"
+        aria-label={chartInfoAriaLabel(info)}
+        onMouseEnter={(e) => placeTip(e.currentTarget)}
+        onMouseLeave={() => setTip(null)}
+        onFocus={(e) => placeTip(e.currentTarget)}
+        onBlur={() => setTip(null)}
+      >
+        i
+      </button>
+      {tip ? (
+        <span
+          role="tooltip"
+          className="pointer-events-none fixed z-[100] w-80 -translate-x-1/2 whitespace-normal break-words rounded-md bg-gray-900 px-3 py-2 text-left text-[11px] font-normal normal-case leading-snug tracking-normal text-white shadow-lg"
+          style={{ top: tip.top, left: tip.left }}
+        >
+          <span className="flex flex-col gap-1.5">
+            {rows.map((row) => (
+              <span key={row.label} className="block">
+                <span className="font-semibold text-sky-200">{row.label}: </span>
+                <span className="text-white/95">{row.value}</span>
+              </span>
+            ))}
+          </span>
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
 function Panel({
   label,
   subtitle,
+  info,
   children,
   className = "",
   panelRef,
@@ -367,6 +456,8 @@ function Panel({
   label?: string;
   /** Optional period/tenure line under the title (same selected months). */
   subtitle?: string;
+  /** Structured note on record, fields, tenure, and formula (shown via “i”). */
+  info?: ChartInfoTip;
   children: ReactNode;
   className?: string;
   panelRef?: RefObject<HTMLDivElement | null>;
@@ -385,13 +476,18 @@ function Panel({
         <div className="relative flex shrink-0 flex-col items-center justify-center px-3 pb-2 pt-2.5">
           {label ? (
             <p className="text-center text-[12px] font-semibold tracking-[0.08em] text-slate-800">
-              {label}
+              <span className="inline-flex items-center justify-center">
+                {label}
+                {info ? (
+                  <span data-export-ignore="true">
+                    <ChartInfoIcon info={info} />
+                  </span>
+                ) : null}
+              </span>
             </p>
           ) : null}
           {subtitle ? (
-            <p className="mt-0.5 text-center text-[10px] font-medium text-slate-500">
-              Period: {subtitle}
-            </p>
+            <p className="mt-0.5 text-center text-[10px] font-medium text-slate-500">{subtitle}</p>
           ) : null}
           {headerAction ? (
             <div className="absolute right-3 top-2.5 shrink-0">{headerAction}</div>
@@ -432,6 +528,23 @@ const GAUGE_ZONES: Array<{ from: number; to: number; color: string }> = [
   { from: 6, to: 7, color: "#84cc16" },
   { from: 7, to: 10, color: "#16a34a" },
 ];
+
+/** Same zone colors as the Wellbeing Index ODU meter (0–10). */
+function wiGaugeBarColor(score: number | null): string {
+  if (score == null) return "#cbd5e1";
+  const s = clamp(score, 0, 10);
+  if (s < 2) return "#dc2626";
+  if (s < 4) return "#ea580c";
+  if (s < 6) return "#eab308";
+  if (s < 7) return "#84cc16";
+  return "#16a34a";
+}
+
+/** Type 3: 2 columns on screen; 4 columns for single-page PDF export. */
+function wiBarColumnCount(barCount: number, forExport = false): number {
+  if (barCount <= 0) return 1;
+  return forExport ? 4 : 2;
+}
 
 function SemiGauge({ value, caption }: { value: number | null; caption: string }) {
   const r = 40;
@@ -875,13 +988,94 @@ function ZoneMeterGroup({
   );
 }
 
-type DashboardChartType = "type1a" | "type1b" | "type2";
+type DashboardChartType = "type1a" | "type1b" | "type2" | "type3";
 
 const CHART_TYPE_OPTIONS: Array<{ value: DashboardChartType; label: string }> = [
   { value: "type1a", label: "Type 1a" },
   { value: "type1b", label: "Type 1b" },
   { value: "type2", label: "Type 2" },
+  { value: "type3", label: "Type 3" },
 ];
+
+/** Structured source / fields / tenure / formula notes for chart “i” tips. */
+const CHART_INFO: Record<string, ChartInfoTip> = {
+  wellbeingIndex: {
+    record: "Wellbeing analytics",
+    fields:
+      "wellbeingIndex, totalCount, year, month (wellbeingIndex built from brew, brewCount, gratitude, gratitudeCount, mm, mmCount)",
+    tenure:
+      "Month dial = latest selected month · Period dial = all selected months · Trend = last 6 months",
+    formula:
+      "Period = Σ(wellbeingIndex × totalCount) ÷ Σ(totalCount). Score is 0–10 (Brew + Gratitude + Mindful Minute, count-weighted).",
+    note: "Above 6 is good; above 7 is ideal.",
+  },
+  mau: {
+    record: "Organisation analytics summary",
+    fields:
+      "activeUsers, repeatUsers, registeredUsers (Enabled); trend uses activeUsers, year, month",
+    tenure:
+      "Lifetime/Total = overall summary · Period = selected months only · Trend = last 6 months",
+    formula: "Active % = activeUsers ÷ registeredUsers · Repeat % = repeatUsers ÷ activeUsers",
+    note: "Uses the same department / location filters when set.",
+  },
+  risks: {
+    record: "Emotional category analytics",
+    fields:
+      "categoryKey (burnoutRisk, stress), avgScore, usersWithData, usersAtOrAboveThreshold / pctAtOrAboveThreshold, year, month",
+    tenure: "All selected months",
+    formula:
+      "Average = Σ(avgScore × usersWithData) ÷ Σ(usersWithData) · % bar = users with score > 7 ÷ usersWithData (higher risk)",
+  },
+  drivers: {
+    record: "Emotional category analytics",
+    fields:
+      "categoryKey (belonging, energy), avgScore, usersWithData, usersAtOrAboveThreshold / pctAtOrAboveThreshold, year, month",
+    tenure: "All selected months",
+    formula:
+      "Average = Σ(avgScore × usersWithData) ÷ Σ(usersWithData) · % bar = users with score > 7 ÷ usersWithData (more driven)",
+  },
+  effectiveness: {
+    record: "Wellbeing analytics (Feature_Feedback thumbs)",
+    fields: "helpful, notHelpful, year, month",
+    tenure: "Rolling 6 months ending at the latest selected month",
+    formula: "helpful ÷ (helpful + notHelpful) × 100 · Green = helpful · Red = notHelpful",
+  },
+  topFeatures: {
+    record: "Feature usage analytics (+ chat monthly for Chat)",
+    fields:
+      "page, label, usersWithFeature, totalViews, year, month · Chat uses sessionCount from chat monthly",
+    tenure: "All selected months",
+    formula: "Top 10 by usersWithFeature (Chat by sessionCount); bar length relative to #1",
+    note: "Excludes page: home, app-open, error, dashboard, personalize.",
+  },
+  personalize: {
+    record: "Feature usage analytics + organisation summary",
+    fields:
+      "page (= personalize), usersWithFeature, year, month · denominator: summary activeUsers",
+    tenure: "Rolling 6 months for Personalize users; activeUsers prefers Period MAU",
+    formula: "usersWithFeature ÷ activeUsers × 100 (capped at 100%)",
+  },
+  byLocation: {
+    record: "Wellbeing analytics (viewMode: location)",
+    fields: "officeLocation, wellbeingIndex, totalCount, year, month",
+    tenure: "All selected months",
+    formula:
+      "Per location: Σ(wellbeingIndex × totalCount) ÷ Σ(totalCount) · Bar fill = score on 0–10 scale",
+  },
+  byDepartment: {
+    record: "Wellbeing analytics (viewMode: department)",
+    fields: "department, wellbeingIndex, totalCount, year, month",
+    tenure: "All selected months",
+    formula:
+      "Per department: Σ(wellbeingIndex × totalCount) ÷ Σ(totalCount) · Bar fill = score on 0–10 scale",
+  },
+  highlights: {
+    record: "Not from analytics — manual notes",
+    fields: "None (editor text only)",
+    tenure: "N/A",
+    formula: "N/A — free-text insights / talking points for this report",
+  },
+};
 
 export function WellbeingDashboard({
   year,
@@ -894,6 +1088,8 @@ export function WellbeingDashboard({
   orgPeriodSummaryRows = [],
   chatMonthlyRows = [],
   mauMonthlyRows = [],
+  departmentWiBars = [],
+  locationWiBars = [],
 }: Props) {
   const dashboardExportRef = useRef<HTMLDivElement>(null);
   const [exportingDashboard, setExportingDashboard] = useState(false);
@@ -1073,8 +1269,8 @@ export function WellbeingDashboard({
     };
   }, [categoryRows]);
 
-  /** Top Features uses selected months only, capped at the most recent 6. */
-  const topFeatureMonths = useMemo(() => new Set(selectedMonths.slice(-6)), [selectedMonths]);
+  /** Top Features uses the full selected duration (all selected months). */
+  const topFeatureMonths = useMemo(() => new Set(selectedMonths), [selectedMonths]);
 
   const topFeatures = useMemo(() => {
     // Exclude shell/session pages, dashboard/sliders, personalize (own panel), and errors.
@@ -1100,16 +1296,16 @@ export function WellbeingDashboard({
       byPage.set(page, existing);
     }
 
-    // Chat = unique chat users (same unit as other feature bars), not session count.
-    let chatUsers = 0;
+    // Chat = total sessions for the same selected duration as Monthly Chat Total Sessions.
+    let chatSessions = 0;
     for (const row of chatMonthlyRows) {
       if (row.year !== year || !topFeatureMonths.has(row.month)) continue;
-      chatUsers += row.uniqueUsers || 0;
+      chatSessions += row.sessionCount || 0;
     }
-    if (chatUsers > 0) {
+    if (chatSessions > 0) {
       byPage.set("lifecoach-chat", {
         label: "Chat",
-        users: chatUsers,
+        users: chatSessions,
         views: 0,
       });
     }
@@ -1135,6 +1331,76 @@ export function WellbeingDashboard({
   const FEATURE_BAR_PALETTE: keyof typeof FEATURE_BAR_PALETTES = "sky";
   const FEATURE_BAR_COLOR = FEATURE_BAR_PALETTES[FEATURE_BAR_PALETTE].fill;
   const FEATURE_BAR_TEXT = FEATURE_BAR_PALETTES[FEATURE_BAR_PALETTE].text;
+
+  const isType3 = chartType === "type3";
+
+  const renderWiBars = (bars: DashboardWiBar[], emptyLabel: string) => {
+    if (!bars.length) {
+      return <p className="py-6 text-center text-xs text-slate-400">{emptyLabel}</p>;
+    }
+    // Explicit flex columns (not CSS grid-auto-flow) so html-to-image PDF keeps the layout.
+    // Screen: 2 cols; PDF export: 4 cols so dept/location fit on one 16:9 page.
+    const cols = wiBarColumnCount(bars.length, exportingDashboard);
+    const rows = Math.ceil(bars.length / cols);
+    const columns: DashboardWiBar[][] = Array.from({ length: cols }, () => []);
+    bars.forEach((bar, index) => {
+      const colIdx = Math.min(cols - 1, Math.floor(index / rows));
+      columns[colIdx].push(bar);
+    });
+
+    const renderBar = (bar: DashboardWiBar) => {
+      // Width is absolute on the 0–10 WI scale (same as the ODU meter).
+      const pct = clamp((bar.wellbeingIndex / 10) * 100, 0, 100);
+      const fill = wiGaugeBarColor(bar.wellbeingIndex);
+      return (
+        <div
+          key={bar.label}
+          className="relative h-7 min-h-[1.75rem] shrink-0 overflow-hidden rounded-md"
+          style={{ background: "#e2e8f0" }}
+          data-export-wi-bar="true"
+        >
+          <div
+            className="absolute inset-y-0 left-0 transition-all"
+            style={{
+              width: `${pct}%`,
+              background: fill,
+            }}
+          />
+          <span
+            className="absolute left-2.5 top-1/2 z-10 max-w-[55%] -translate-y-1/2 truncate text-[11px] font-semibold text-slate-800"
+            title={bar.label}
+            data-export-wi-bar-label="true"
+          >
+            {bar.label}
+          </span>
+          <span
+            className="absolute right-2 top-1/2 z-10 -translate-y-1/2 text-[11px] font-bold tabular-nums text-slate-800"
+            data-export-wi-bar-value="true"
+          >
+            {`${bar.wellbeingIndex.toFixed(1)}/10`}
+          </span>
+        </div>
+      );
+    };
+
+    return (
+      <div
+        className="flex min-h-0 flex-1 gap-2 overflow-y-auto"
+        data-export-wi-bars="true"
+        data-export-wi-cols={String(cols)}
+      >
+        {columns.map((colBars, colIdx) => (
+          <div
+            key={`wi-col-${colIdx}`}
+            className="flex min-w-0 flex-1 flex-col gap-2"
+            data-export-wi-col="true"
+          >
+            {colBars.map(renderBar)}
+          </div>
+        ))}
+      </div>
+    );
+  };
 
   /** Rolling 6-month window ending at selected month (same as trend charts). */
   const sixMonthWindow = useMemo(() => {
@@ -1186,16 +1452,27 @@ export function WellbeingDashboard({
   const latestLabel = selectedMonth ? MONTH_SHORT[selectedMonth - 1] : "—";
 
   const handleExportDashboard = useCallback(async () => {
-    const node = dashboardExportRef.current;
-    if (!node || exportingDashboard) return;
+    if (!dashboardExportRef.current || exportingDashboard) return;
     setExportingDashboard(true);
 
-    // Exact 16:9 capture + page so the image can fill the PDF edge-to-edge
-    // without stretching (same aspect ratio on both sides).
+    // Fixed 16:9 capture + page — Type 3 fits all bars inside this size (no page growth).
     const exportWidth = 1920;
     const exportHeight = 1080;
+    // Higher density keeps text/bars sharp when the PNG is placed on a large landscape page.
+    const pixelRatio = 3;
     const pageWmm = 338.67;
     const pageHmm = 190.5;
+
+    // Wait for Type 3 to re-render with 4 export columns before measuring/capturing.
+    await new Promise<void>((resolve) => {
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+    });
+
+    const node = dashboardExportRef.current;
+    if (!node) {
+      setExportingDashboard(false);
+      return;
+    }
 
     const prev = {
       width: node.style.width,
@@ -1210,6 +1487,25 @@ export function WellbeingDashboard({
     };
 
     try {
+      const restoreChildren: Array<{ el: HTMLElement; cssText: string }> = [];
+      const remember = (el: HTMLElement) => {
+        restoreChildren.push({ el, cssText: el.style.cssText });
+      };
+
+      const mainRow = node.querySelector<HTMLElement>("[data-export-main-row]");
+      const midCol = node.querySelector<HTMLElement>("[data-export-mid-col]");
+      const leftCol = node.querySelector<HTMLElement>("[data-export-left-col]");
+      const rightCol = node.querySelector<HTMLElement>("[data-export-right-col]");
+      const mauPanel = node.querySelector<HTMLElement>("[data-export-mau]");
+      const featuresPanel = node.querySelector<HTMLElement>("[data-export-features]");
+      const deptWiPanel = node.querySelector<HTMLElement>("[data-export-dept-wi]");
+      const locationWiPanel = node.querySelector<HTMLElement>("[data-export-location-wi]");
+      const bottomRow = node.querySelector<HTMLElement>("[data-export-bottom-row]");
+      const bottomPanels = Array.from(
+        node.querySelectorAll<HTMLElement>("[data-export-bottom-panel]"),
+      );
+      const isType3Export = Boolean(deptWiPanel || locationWiPanel);
+
       node.style.width = `${exportWidth}px`;
       node.style.maxWidth = `${exportWidth}px`;
       node.style.height = `${exportHeight}px`;
@@ -1223,33 +1519,27 @@ export function WellbeingDashboard({
       // PDF-only layout:
       // - MAU + Top Features bottoms align with Effectiveness (middle stack height)
       // - Highlights grows to fill remaining 16:9 height
-      const restoreChildren: Array<{ el: HTMLElement; cssText: string }> = [];
-      const remember = (el: HTMLElement) => {
-        restoreChildren.push({ el, cssText: el.style.cssText });
-      };
-
-      const mainRow = node.querySelector<HTMLElement>("[data-export-main-row]");
-      const midCol = node.querySelector<HTMLElement>("[data-export-mid-col]");
-      const leftCol = node.querySelector<HTMLElement>("[data-export-left-col]");
-      const rightCol = node.querySelector<HTMLElement>("[data-export-right-col]");
-      const mauPanel = node.querySelector<HTMLElement>("[data-export-mau]");
-      const featuresPanel = node.querySelector<HTMLElement>("[data-export-features]");
-      const bottomRow = node.querySelector<HTMLElement>("[data-export-bottom-row]");
-      const bottomPanels = Array.from(
-        node.querySelectorAll<HTMLElement>("[data-export-bottom-panel]"),
-      );
+      // - Type 3: two pages — Department (4-col), then Location (4-col)
 
       if (mainRow) {
         remember(mainRow);
-        mainRow.style.flex = "0 0 auto";
         mainRow.style.minHeight = "0";
         // Stretch columns so Effectiveness / Personalize bottoms can align.
         mainRow.style.alignItems = "stretch";
-        // PDF widths: Wellbeing/MAU 30% | Risks/Drivers/Effectiveness 40% | Features+Personalize 30%
-        // Use fr so gap doesn't push past 100% width.
         mainRow.style.display = "grid";
-        mainRow.style.gridTemplateColumns = "minmax(0, 30fr) minmax(0, 40fr) minmax(0, 30fr)";
         mainRow.style.gap = "12px";
+        if (isType3Export) {
+          mainRow.style.flex = "1 1 auto";
+          mainRow.style.height = "100%";
+          mainRow.style.minHeight = "0";
+          // One panel per page (full width); toggled below.
+          mainRow.style.gridTemplateColumns = "minmax(0, 1fr)";
+        } else {
+          mainRow.style.flex = "0 0 auto";
+          // PDF widths: Wellbeing/MAU 30% | Risks/Drivers/Effectiveness 40% | Features+Personalize 30%
+          // Use fr so gap doesn't push past 100% width.
+          mainRow.style.gridTemplateColumns = "minmax(0, 30fr) minmax(0, 40fr) minmax(0, 30fr)";
+        }
       }
       if (mauPanel) {
         remember(mauPanel);
@@ -1274,6 +1564,10 @@ export function WellbeingDashboard({
         leftCol.style.width = "auto";
         leftCol.style.maxWidth = "none";
         leftCol.style.gridColumn = "1 / 2"; // override Tailwind col-span-*
+        if (isType3Export) {
+          leftCol.style.height = "100%";
+          leftCol.style.flex = "1 1 auto";
+        }
       }
       if (midCol) {
         remember(midCol);
@@ -1292,14 +1586,43 @@ export function WellbeingDashboard({
         rightCol.style.overflow = "hidden";
         rightCol.style.width = "auto";
         rightCol.style.maxWidth = "none";
-        rightCol.style.gridColumn = "3 / 4";
+        rightCol.style.gridColumn = isType3Export ? "1 / 2" : "3 / 4";
+        if (isType3Export) {
+          rightCol.style.height = "100%";
+          rightCol.style.flex = "1 1 auto";
+        }
       }
+      [deptWiPanel, locationWiPanel].forEach((panel) => {
+        if (!panel) return;
+        remember(panel);
+        panel.style.flex = "1 1 auto";
+        panel.style.height = "100%";
+        panel.style.minHeight = "0";
+        panel.style.display = "flex";
+        panel.style.flexDirection = "column";
+        panel.style.overflow = "hidden";
+        const body = panel.querySelector<HTMLElement>(":scope > div:last-child");
+        if (body) {
+          remember(body);
+          body.style.flex = "1 1 auto";
+          body.style.minHeight = "0";
+          body.style.height = "100%";
+          body.style.display = "flex";
+          body.style.flexDirection = "column";
+          body.style.overflow = "hidden";
+        }
+      });
       if (bottomRow) {
         remember(bottomRow);
-        bottomRow.style.flex = "1 1 auto";
-        bottomRow.style.minHeight = "0";
-        bottomRow.style.display = "grid";
-        bottomRow.style.alignItems = "stretch";
+        if (isType3Export) {
+          // Type 3 PDF: Highlights shown on page 3 only (toggled in page loop).
+          bottomRow.style.display = "none";
+        } else {
+          bottomRow.style.flex = "1 1 auto";
+          bottomRow.style.minHeight = "0";
+          bottomRow.style.display = "grid";
+          bottomRow.style.alignItems = "stretch";
+        }
       }
       bottomPanels.forEach((panel) => {
         remember(panel);
@@ -1309,28 +1632,86 @@ export function WellbeingDashboard({
         panel.style.flexDirection = "column";
       });
 
-      try {
+      const applyType3BarLayout = (scope: HTMLElement) => {
+        const lists = Array.from(scope.querySelectorAll<HTMLElement>("[data-export-wi-bars]"));
+        const densestPerCol = Math.max(
+          ...lists.map((list) => {
+            const count = list.querySelectorAll("[data-export-wi-bar]").length;
+            const cols = Math.max(
+              1,
+              Number(list.getAttribute("data-export-wi-cols") || wiBarColumnCount(count, true)),
+            );
+            return Math.ceil(count / cols);
+          }),
+          1,
+        );
+        const availableBarsH = Math.max(
+          200,
+          exportHeight - 72 /* header */ - 24 /* padding */ - 52 /* panel chrome */,
+        );
+        const gapPx = densestPerCol > 24 ? 2 : densestPerCol > 16 ? 4 : 6;
+        const barH = Math.max(
+          12,
+          Math.floor((availableBarsH - Math.max(0, densestPerCol - 1) * gapPx) / densestPerCol),
+        );
+        const fontPx = barH >= 24 ? 12 : barH >= 18 ? 11 : barH >= 14 ? 10 : 9;
+
+        lists.forEach((list) => {
+          remember(list);
+          list.style.display = "flex";
+          list.style.flexDirection = "row";
+          list.style.alignItems = "stretch";
+          list.style.flex = "1 1 auto";
+          list.style.height = "100%";
+          list.style.minHeight = "0";
+          list.style.overflow = "hidden";
+          list.style.gap = `${gapPx}px`;
+        });
+        scope.querySelectorAll<HTMLElement>("[data-export-wi-col]").forEach((col) => {
+          remember(col);
+          col.style.display = "flex";
+          col.style.flexDirection = "column";
+          col.style.flex = "1 1 0";
+          col.style.minWidth = "0";
+          col.style.height = "100%";
+          col.style.gap = `${gapPx}px`;
+          col.style.overflow = "hidden";
+          col.style.justifyContent = "stretch";
+        });
+        scope.querySelectorAll<HTMLElement>("[data-export-wi-bar]").forEach((bar) => {
+          remember(bar);
+          bar.style.flex = "1 1 0";
+          bar.style.height = `${barH}px`;
+          bar.style.minHeight = "0";
+          bar.style.maxHeight = `${barH}px`;
+          bar.style.flexShrink = "1";
+          bar.style.width = "100%";
+          bar.style.alignSelf = "stretch";
+        });
+        scope
+          .querySelectorAll<HTMLElement>("[data-export-wi-bar-label], [data-export-wi-bar-value]")
+          .forEach((label) => {
+            remember(label);
+            label.style.fontSize = `${fontPx}px`;
+            label.style.fontWeight = "700";
+            label.style.webkitFontSmoothing = "antialiased";
+            label.style.textRendering = "geometricPrecision";
+            if (label.getAttribute("data-export-wi-bar-label") === "true") {
+              label.style.maxWidth = "58%";
+            }
+          });
+      };
+
+      const captureNodeToPng = async () => {
         await new Promise<void>((resolve) => {
           requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
         });
-
-        // Lock left/right columns to the middle stack height (Effectiveness bottom).
-        if (midCol && leftCol && rightCol) {
-          const midHeight = Math.ceil(midCol.getBoundingClientRect().height);
-          if (midHeight > 0) {
-            leftCol.style.height = `${midHeight}px`;
-            rightCol.style.height = `${midHeight}px`;
-          }
-        }
-
-        await new Promise<void>((resolve) => {
-          requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
-        });
-
         const dataUrl = await toPng(node, {
           cacheBust: true,
-          pixelRatio: 2,
+          pixelRatio,
           backgroundColor: "#f8fafc",
+          canvasWidth: exportWidth * pixelRatio,
+          canvasHeight: exportHeight * pixelRatio,
           width: exportWidth,
           height: exportHeight,
           style: {
@@ -1345,35 +1726,132 @@ export function WellbeingDashboard({
             return el.getAttribute("data-export-ignore") !== "true";
           },
         });
-
         const img = new Image();
         await new Promise<void>((resolve, reject) => {
           img.onload = () => resolve();
           img.onerror = () => reject(new Error("Failed to load export image"));
           img.src = dataUrl;
         });
-
-        // Composite onto a true 16:9 canvas with cover scaling (no distortion).
+        const outW = exportWidth * pixelRatio;
+        const outH = exportHeight * pixelRatio;
         const canvas = document.createElement("canvas");
-        canvas.width = exportWidth;
-        canvas.height = exportHeight;
+        canvas.width = outW;
+        canvas.height = outH;
         const ctx = canvas.getContext("2d");
         if (!ctx) throw new Error("Could not create export canvas");
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = "high";
         ctx.fillStyle = "#f8fafc";
-        ctx.fillRect(0, 0, exportWidth, exportHeight);
-        const coverScale = Math.max(exportWidth / img.width, exportHeight / img.height);
-        const drawW = img.width * coverScale;
-        const drawH = img.height * coverScale;
-        ctx.drawImage(img, (exportWidth - drawW) / 2, (exportHeight - drawH) / 2, drawW, drawH);
-        const coveredDataUrl = canvas.toDataURL("image/png");
+        ctx.fillRect(0, 0, outW, outH);
+        const fitScale = Math.min(outW / img.width, outH / img.height);
+        const drawW = img.width * fitScale;
+        const drawH = img.height * fitScale;
+        ctx.drawImage(img, (outW - drawW) / 2, (outH - drawH) / 2, drawW, drawH);
+        return canvas.toDataURL("image/png");
+      };
+
+      try {
+        await new Promise<void>((resolve) => {
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+        });
+
+        // Lock left/right columns to the middle stack height (Effectiveness bottom).
+        if (!isType3Export && midCol && leftCol && rightCol) {
+          const midHeight = Math.ceil(midCol.getBoundingClientRect().height);
+          if (midHeight > 0) {
+            leftCol.style.height = `${midHeight}px`;
+            rightCol.style.height = `${midHeight}px`;
+          }
+        }
 
         const pdf = new jsPDF({
           orientation: "landscape",
           unit: "mm",
           format: [pageWmm, pageHmm],
+          compress: false,
         });
-        // Full-bleed: image and page share 16:9, so this fills without stretch.
-        pdf.addImage(coveredDataUrl, "PNG", 0, 0, pageWmm, pageHmm);
+
+        if (isType3Export) {
+          // Page 1: Department · Page 2: Location · Page 3: Highlights
+          // (Web DOM is Location | Department; export order stays Department first.)
+          const deptCol =
+            deptWiPanel?.closest<HTMLElement>("[data-export-left-col], [data-export-right-col]") ??
+            null;
+          const locationCol =
+            locationWiPanel?.closest<HTMLElement>(
+              "[data-export-left-col], [data-export-right-col]",
+            ) ?? null;
+          const chartPages: Array<{ show: HTMLElement | null; hide: HTMLElement | null }> = [
+            { show: deptCol, hide: locationCol },
+            { show: locationCol, hide: deptCol },
+          ].filter((p) => p.show);
+
+          for (let pageIdx = 0; pageIdx < chartPages.length; pageIdx++) {
+            const { show, hide } = chartPages[pageIdx];
+            if (bottomRow) bottomRow.style.display = "none";
+            if (mainRow) {
+              mainRow.style.display = "grid";
+              mainRow.style.flex = "1 1 auto";
+              mainRow.style.height = "100%";
+            }
+            if (hide) {
+              remember(hide);
+              hide.style.display = "none";
+            }
+            if (show) {
+              remember(show);
+              show.style.display = "flex";
+              show.style.flexDirection = "column";
+              show.style.height = "100%";
+              show.style.flex = "1 1 auto";
+              show.style.gridColumn = "1 / 2";
+              applyType3BarLayout(show);
+            }
+
+            const pageDataUrl = await captureNodeToPng();
+            if (pageIdx > 0) pdf.addPage([pageWmm, pageHmm], "landscape");
+            pdf.addImage(pageDataUrl, "PNG", 0, 0, pageWmm, pageHmm, undefined, "NONE");
+
+            if (hide) hide.style.display = "flex";
+            if (show) show.style.display = "flex";
+          }
+
+          // Page 3: Highlights full page
+          if (bottomRow) {
+            if (mainRow) {
+              remember(mainRow);
+              mainRow.style.display = "none";
+            }
+            if (leftCol) leftCol.style.display = "none";
+            if (rightCol) rightCol.style.display = "none";
+            bottomRow.style.display = "grid";
+            bottomRow.style.flex = "1 1 auto";
+            bottomRow.style.height = "100%";
+            bottomRow.style.minHeight = "0";
+            bottomRow.style.alignItems = "stretch";
+            bottomPanels.forEach((panel) => {
+              panel.style.height = "100%";
+              panel.style.minHeight = "0";
+              panel.style.display = "flex";
+              panel.style.flexDirection = "column";
+              panel.style.flex = "1 1 auto";
+              panel.style.overflow = "hidden";
+            });
+
+            const highlightsPageUrl = await captureNodeToPng();
+            pdf.addPage([pageWmm, pageHmm], "landscape");
+            pdf.addImage(highlightsPageUrl, "PNG", 0, 0, pageWmm, pageHmm, undefined, "NONE");
+
+            if (mainRow) mainRow.style.display = "grid";
+            if (leftCol) leftCol.style.display = "flex";
+            if (rightCol) rightCol.style.display = "flex";
+            bottomRow.style.display = "none";
+          }
+        } else {
+          const pageDataUrl = await captureNodeToPng();
+          pdf.addImage(pageDataUrl, "PNG", 0, 0, pageWmm, pageHmm, undefined, "NONE");
+        }
+
         const stamp = new Date().toISOString().slice(0, 10);
         pdf.save(`wellbeing-dashboard-${year}-${latestLabel}-${stamp}.pdf`);
       } finally {
@@ -1436,358 +1914,421 @@ export function WellbeingDashboard({
               </Button>
             </div>
           </div>
-          <div
-            className="grid gap-3"
-            style={{ gridTemplateColumns: "minmax(0, 30fr) minmax(0, 40fr) minmax(0, 30fr)" }}
-            data-export-main-row
-          >
-            {/* Left: Wellbeing Index + MAU (30%) */}
-            <div className="flex min-w-0 flex-col gap-3" data-export-left-col>
-              <Panel label="WELLBEING INDEX" className="!overflow-visible">
-                <div className="relative mb-1 pr-5">
-                  <div className="flex items-start justify-center gap-10">
-                    <SemiGauge value={latestWellbeing} caption={latestLabel} />
-                    <SemiGauge value={periodWellbeingAvg} caption="Period" />
-                  </div>
-                  <AreaTrend points={sixMonthTrendPoints} valueDomain="wellbeing" />
-                  <p className="absolute right-0 top-1/2 -translate-y-1/2 rotate-180 text-[9px] font-medium tracking-wide text-emerald-800 [writing-mode:vertical-rl]">
-                    &gt;6 is good. &gt;7 is ideal.
-                  </p>
-                </div>
-                <p className="pt-3 text-left text-[10px] font-medium leading-relaxed text-slate-500">
-                  Consolidated unit of Wellbeing across Stress, Anxiety, Irritability, Motivation,
-                  Relationships, Optimism and Psychological Safety
-                </p>
-              </Panel>
-
-              <Panel
-                label="Monthly Active Users (MAU)"
-                className="flex-1 !overflow-visible"
-                exportAttr="mau"
-              >
-                <div className="mb-2 space-y-1 text-[11px] text-slate-700">
-                  <div
-                    className={`grid gap-x-1 ${showMauActivePctAndEnabled ? "grid-cols-5" : "grid-cols-3"}`}
-                  >
-                    {(showMauActivePctAndEnabled
-                      ? ["Active Users", "Active %", "Repeat Users", "Repeat %", "Enabled"]
-                      : ["Active Users", "Repeat Users", "Repeat %"]
-                    ).map((label) => (
-                      <p
-                        key={label}
-                        className="text-center text-[9px] font-normal uppercase leading-tight text-slate-600"
-                      >
-                        {label}
-                      </p>
-                    ))}
-                  </div>
-                  <div className="relative pl-3">
-                    <p className="absolute left-0 top-1/2 -translate-y-1/2 rotate-180 text-[8px] font-medium tracking-wide text-slate-500 [writing-mode:vertical-rl]">
-                      {mauLifetimeLabel}
+          {isType3 ? (
+            <div
+              className="grid h-[min(36rem,70vh)] min-h-[28rem] gap-3"
+              style={{ gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1fr)" }}
+              data-export-main-row
+            >
+              <div className="flex min-h-0 min-w-0 flex-col" data-export-left-col>
+                <Panel
+                  label="By Location"
+                  info={CHART_INFO.byLocation}
+                  className="h-full min-h-0"
+                  exportAttr="location-wi"
+                >
+                  {renderWiBars(locationWiBars, "No location wellbeing data for selection")}
+                </Panel>
+              </div>
+              <div className="flex min-h-0 min-w-0 flex-col" data-export-right-col>
+                <Panel
+                  label="By Department"
+                  info={CHART_INFO.byDepartment}
+                  className="h-full min-h-0"
+                  exportAttr="dept-wi"
+                >
+                  {renderWiBars(departmentWiBars, "No department wellbeing data for selection")}
+                </Panel>
+              </div>
+            </div>
+          ) : (
+            <div
+              className="grid gap-3"
+              style={{ gridTemplateColumns: "minmax(0, 30fr) minmax(0, 40fr) minmax(0, 30fr)" }}
+              data-export-main-row
+            >
+              {/* Left: Wellbeing Index + MAU (30%) */}
+              <div className="flex min-w-0 flex-col gap-3" data-export-left-col>
+                <Panel
+                  label="WELLBEING INDEX"
+                  info={CHART_INFO.wellbeingIndex}
+                  className="!overflow-visible"
+                >
+                  <div className="relative mb-1 pr-5">
+                    <div className="flex items-start justify-center gap-10">
+                      <SemiGauge value={latestWellbeing} caption={latestLabel} />
+                      <SemiGauge value={periodWellbeingAvg} caption="Period" />
+                    </div>
+                    <AreaTrend points={sixMonthTrendPoints} valueDomain="wellbeing" />
+                    <p className="absolute right-0 top-1/2 -translate-y-1/2 rotate-180 text-[9px] font-medium tracking-wide text-emerald-800 [writing-mode:vertical-rl]">
+                      &gt;6 is good. &gt;7 is ideal.
                     </p>
+                  </div>
+                  <p className="pt-3 text-left text-[10px] font-medium leading-relaxed text-slate-500">
+                    Consolidated unit of Wellbeing across Stress, Anxiety, Irritability, Motivation,
+                    Relationships, Optimism and Psychological Safety
+                  </p>
+                </Panel>
+
+                <Panel
+                  label="Monthly Active Users (MAU)"
+                  info={CHART_INFO.mau}
+                  className="flex-1 !overflow-visible"
+                  exportAttr="mau"
+                >
+                  <div className="mb-2 space-y-1 text-[11px] text-slate-700">
                     <div
                       className={`grid gap-x-1 ${showMauActivePctAndEnabled ? "grid-cols-5" : "grid-cols-3"}`}
                     >
-                      <p className="text-center font-bold tabular-nums">
-                        {mau.active.toLocaleString()}
-                      </p>
-                      {showMauActivePctAndEnabled ? (
-                        <p className="text-center font-bold tabular-nums">
-                          {mau.pct == null ? "—" : `${mau.pct}%`}
+                      {(showMauActivePctAndEnabled
+                        ? ["Active Users", "Active %", "Repeat Users", "Repeat %", "Enabled"]
+                        : ["Active Users", "Repeat Users", "Repeat %"]
+                      ).map((label) => (
+                        <p
+                          key={label}
+                          className="text-center text-[9px] font-normal uppercase leading-tight text-slate-600"
+                        >
+                          {label}
                         </p>
-                      ) : null}
-                      <p className="text-center font-bold tabular-nums">
-                        {mau.repeat.toLocaleString()}
-                      </p>
-                      <p className="text-center font-bold tabular-nums">
-                        {mau.repeatPct == null ? "—" : `${mau.repeatPct}%`}
-                      </p>
-                      {showMauActivePctAndEnabled ? (
-                        <p className="text-center font-bold tabular-nums">
-                          {mau.registered.toLocaleString()}
-                        </p>
-                      ) : null}
+                      ))}
                     </div>
-                  </div>
-                  {showMauPeriodRow ? (
-                    <div className="relative mt-2.5 border-t border-slate-100 pt-2.5 pl-3">
-                      <p className="absolute left-0 top-1/2 -translate-y-1/2 rotate-180 text-[8px] font-medium tracking-wide text-slate-500 [writing-mode:vertical-rl]">
-                        Period
-                      </p>
+                    <div className={`relative ${chartType === "type1b" ? "" : "pl-3"}`}>
+                      {chartType !== "type1b" ? (
+                        <p className="absolute left-0 top-1/2 -translate-y-1/2 rotate-180 text-[8px] font-medium tracking-wide text-slate-500 [writing-mode:vertical-rl]">
+                          {mauLifetimeLabel}
+                        </p>
+                      ) : null}
                       <div
                         className={`grid gap-x-1 ${showMauActivePctAndEnabled ? "grid-cols-5" : "grid-cols-3"}`}
                       >
                         <p className="text-center font-bold tabular-nums">
-                          {selectedPeriodMau.active.toLocaleString()}
+                          {mau.active.toLocaleString()}
                         </p>
                         {showMauActivePctAndEnabled ? (
                           <p className="text-center font-bold tabular-nums">
-                            {selectedPeriodMau.pct == null ? "—" : `${selectedPeriodMau.pct}%`}
+                            {mau.pct == null ? "—" : `${mau.pct}%`}
                           </p>
                         ) : null}
                         <p className="text-center font-bold tabular-nums">
-                          {selectedPeriodMau.repeat.toLocaleString()}
+                          {mau.repeat.toLocaleString()}
                         </p>
                         <p className="text-center font-bold tabular-nums">
-                          {selectedPeriodMau.repeatPct == null
-                            ? "—"
-                            : `${selectedPeriodMau.repeatPct}%`}
+                          {mau.repeatPct == null ? "—" : `${mau.repeatPct}%`}
                         </p>
                         {showMauActivePctAndEnabled ? (
                           <p className="text-center font-bold tabular-nums">
-                            {selectedPeriodMau.registered.toLocaleString()}
+                            {mau.registered.toLocaleString()}
                           </p>
                         ) : null}
                       </div>
                     </div>
-                  ) : null}
-                </div>
-                <AreaTrend points={mauSixMonthTrendPoints} />
-              </Panel>
-            </div>
+                    {showMauPeriodRow ? (
+                      <div className="relative mt-2.5 border-t border-slate-100 pt-2.5 pl-3">
+                        <p className="absolute left-0 top-1/2 -translate-y-1/2 rotate-180 text-[8px] font-medium tracking-wide text-slate-500 [writing-mode:vertical-rl]">
+                          Period
+                        </p>
+                        <div
+                          className={`grid gap-x-1 ${showMauActivePctAndEnabled ? "grid-cols-5" : "grid-cols-3"}`}
+                        >
+                          <p className="text-center font-bold tabular-nums">
+                            {selectedPeriodMau.active.toLocaleString()}
+                          </p>
+                          {showMauActivePctAndEnabled ? (
+                            <p className="text-center font-bold tabular-nums">
+                              {selectedPeriodMau.pct == null ? "—" : `${selectedPeriodMau.pct}%`}
+                            </p>
+                          ) : null}
+                          <p className="text-center font-bold tabular-nums">
+                            {selectedPeriodMau.repeat.toLocaleString()}
+                          </p>
+                          <p className="text-center font-bold tabular-nums">
+                            {selectedPeriodMau.repeatPct == null
+                              ? "—"
+                              : `${selectedPeriodMau.repeatPct}%`}
+                          </p>
+                          {showMauActivePctAndEnabled ? (
+                            <p className="text-center font-bold tabular-nums">
+                              {selectedPeriodMau.registered.toLocaleString()}
+                            </p>
+                          ) : null}
+                        </div>
+                      </div>
+                    ) : null}
+                  </div>
+                  <AreaTrend points={mauSixMonthTrendPoints} />
+                </Panel>
+              </div>
 
-            {/* Middle: Risks + Drivers share space evenly; Effectiveness matches Personalize height */}
-            <div className="flex min-h-0 min-w-0 flex-col gap-3" data-export-mid-col>
-              <Panel label="RISKS" subtitle={monthsTenure} className="flex-1">
-                <ZoneMeterGroup
-                  pctCaption="% of Higher Risk users (score >7)"
-                  avgMarkers={[
-                    { at: avgScoreBarPct(4), color: "#16a34a", label: "4" },
-                    { at: avgScoreBarPct(7), color: "#dc2626", label: "7" },
-                  ]}
-                  avgZones={[
-                    { label: "Ideal", color: "#16a34a" },
-                    { label: "Cautiously Neutral", color: "#a16207" },
-                    { label: "Needs Attention", color: "#dc2626" },
-                  ]}
-                  items={[
-                    {
-                      title: "Burnout Risk",
-                      avgScore: categoryScores.burnoutRisk.score,
-                      avgColor: riskAvgBarColor(categoryScores.burnoutRisk.score),
-                      pctAtOrAbove7: categoryScores.burnoutRisk.pctAtOrAbove7,
-                      pctColor: riskPctBarColor(categoryScores.burnoutRisk.pctAtOrAbove7),
-                      description: "Metric of Workload, Pressure & Low Self-care",
-                    },
-                    {
-                      title: "Stress",
-                      avgScore: categoryScores.stress.score,
-                      avgColor: riskAvgBarColor(categoryScores.stress.score),
-                      pctAtOrAbove7: categoryScores.stress.pctAtOrAbove7,
-                      pctColor: riskPctBarColor(categoryScores.stress.pctAtOrAbove7),
-                      description: "Metric of Stress, Anxiety & Irritability",
-                    },
-                  ]}
-                  markers={[
-                    { at: 33.3, color: "#a16207", label: "33.3%" },
-                    { at: 66.6, color: "#dc2626", label: "66.6%" },
-                  ]}
-                  zones={[
-                    { label: "Caution", color: "#a16207" },
-                    { label: "Urgent", color: "#f87171" },
-                    { label: "Crisis", color: "#dc2626" },
-                  ]}
-                />
-              </Panel>
+              {/* Middle: Risks + Drivers share space evenly; Effectiveness matches Personalize height */}
+              <div className="flex min-h-0 min-w-0 flex-col gap-3" data-export-mid-col>
+                <Panel
+                  label="RISKS"
+                  subtitle={monthsTenure}
+                  info={CHART_INFO.risks}
+                  className="flex-1"
+                >
+                  <ZoneMeterGroup
+                    pctCaption="% of Higher Risk users (score >7)"
+                    avgMarkers={[
+                      { at: avgScoreBarPct(4), color: "#16a34a", label: "4" },
+                      { at: avgScoreBarPct(7), color: "#dc2626", label: "7" },
+                    ]}
+                    avgZones={[
+                      { label: "Ideal", color: "#16a34a" },
+                      { label: "Cautiously Neutral", color: "#a16207" },
+                      { label: "Needs Attention", color: "#dc2626" },
+                    ]}
+                    items={[
+                      {
+                        title: "Burnout Risk",
+                        avgScore: categoryScores.burnoutRisk.score,
+                        avgColor: riskAvgBarColor(categoryScores.burnoutRisk.score),
+                        pctAtOrAbove7: categoryScores.burnoutRisk.pctAtOrAbove7,
+                        pctColor: riskPctBarColor(categoryScores.burnoutRisk.pctAtOrAbove7),
+                        description: "Metric of Workload, Pressure & Low Self-care",
+                      },
+                      {
+                        title: "Stress",
+                        avgScore: categoryScores.stress.score,
+                        avgColor: riskAvgBarColor(categoryScores.stress.score),
+                        pctAtOrAbove7: categoryScores.stress.pctAtOrAbove7,
+                        pctColor: riskPctBarColor(categoryScores.stress.pctAtOrAbove7),
+                        description: "Metric of Stress, Anxiety & Irritability",
+                      },
+                    ]}
+                    markers={[
+                      { at: 33.3, color: "#a16207", label: "33.3%" },
+                      { at: 66.6, color: "#dc2626", label: "66.6%" },
+                    ]}
+                    zones={[
+                      { label: "Caution", color: "#a16207" },
+                      { label: "Urgent", color: "#f87171" },
+                      { label: "Crisis", color: "#dc2626" },
+                    ]}
+                  />
+                </Panel>
 
-              <Panel label="DRIVERS" subtitle={monthsTenure} className="flex-1">
-                <ZoneMeterGroup
-                  pctCaption="% of More Driven users (score >7)"
-                  avgMarkers={[
-                    { at: avgScoreBarPct(4), color: "#dc2626", label: "4" },
-                    { at: avgScoreBarPct(7), color: "#16a34a", label: "7" },
-                  ]}
-                  avgZones={[
-                    { label: "Needs Attention", color: "#dc2626" },
-                    { label: "Cautiously Neutral", color: "#a16207" },
-                    { label: "Ideal", color: "#16a34a" },
-                  ]}
-                  items={[
-                    {
-                      title: "Belonging",
-                      avgScore: categoryScores.belonging.score,
-                      avgColor: driverAvgBarColor(categoryScores.belonging.score),
-                      pctAtOrAbove7: categoryScores.belonging.pctAtOrAbove7,
-                      pctColor: driverPctBarColor(categoryScores.belonging.pctAtOrAbove7),
-                      description:
-                        "Metric of Good Relationships, Psychological Safety & Loneliness (inverse)",
-                    },
-                    {
-                      title: "Energy",
-                      avgScore: categoryScores.energy.score,
-                      avgColor: driverAvgBarColor(categoryScores.energy.score),
-                      pctAtOrAbove7: categoryScores.energy.pctAtOrAbove7,
-                      pctColor: driverPctBarColor(categoryScores.energy.pctAtOrAbove7),
-                      description: "Metric of Motivation & Positivity",
-                    },
-                  ]}
-                  markers={[
-                    { at: 33.3, color: "#a16207", label: "33.3%" },
-                    { at: 66.6, color: "#16a34a", label: "66.6%" },
-                  ]}
-                  zones={[
-                    { label: "Concern", color: "#a16207" },
-                    { label: "Positive", color: "#65a30d" },
-                    { label: "Excellent", color: "#16a34a" },
-                  ]}
-                />
-              </Panel>
+                <Panel
+                  label="DRIVERS"
+                  subtitle={monthsTenure}
+                  info={CHART_INFO.drivers}
+                  className="flex-1"
+                >
+                  <ZoneMeterGroup
+                    pctCaption="% of More Driven users (score >7)"
+                    avgMarkers={[
+                      { at: avgScoreBarPct(4), color: "#dc2626", label: "4" },
+                      { at: avgScoreBarPct(7), color: "#16a34a", label: "7" },
+                    ]}
+                    avgZones={[
+                      { label: "Needs Attention", color: "#dc2626" },
+                      { label: "Cautiously Neutral", color: "#a16207" },
+                      { label: "Ideal", color: "#16a34a" },
+                    ]}
+                    items={[
+                      {
+                        title: "Belonging",
+                        avgScore: categoryScores.belonging.score,
+                        avgColor: driverAvgBarColor(categoryScores.belonging.score),
+                        pctAtOrAbove7: categoryScores.belonging.pctAtOrAbove7,
+                        pctColor: driverPctBarColor(categoryScores.belonging.pctAtOrAbove7),
+                        description:
+                          "Metric of Good Relationships, Psychological Safety & Loneliness (inverse)",
+                      },
+                      {
+                        title: "Energy",
+                        avgScore: categoryScores.energy.score,
+                        avgColor: driverAvgBarColor(categoryScores.energy.score),
+                        pctAtOrAbove7: categoryScores.energy.pctAtOrAbove7,
+                        pctColor: driverPctBarColor(categoryScores.energy.pctAtOrAbove7),
+                        description: "Metric of Motivation & Positivity",
+                      },
+                    ]}
+                    markers={[
+                      { at: 33.3, color: "#a16207", label: "33.3%" },
+                      { at: 66.6, color: "#16a34a", label: "66.6%" },
+                    ]}
+                    zones={[
+                      { label: "Concern", color: "#a16207" },
+                      { label: "Positive", color: "#65a30d" },
+                      { label: "Excellent", color: "#16a34a" },
+                    ]}
+                  />
+                </Panel>
 
-              <Panel
-                label="Effectiveness"
-                className="min-h-[6.75rem] shrink-0"
-                exportAttr="effectiveness"
-              >
-                <div className="flex h-full flex-col justify-center space-y-2">
-                  {effectiveness.pct == null ? (
-                    <div className="flex h-10 items-center justify-center rounded-md bg-slate-100 px-2">
-                      <p className="text-center text-[11px] font-medium italic text-slate-500">
-                        {INSUFFICIENT_DATA_LABEL}
-                      </p>
-                    </div>
+                <Panel
+                  label="Effectiveness"
+                  info={CHART_INFO.effectiveness}
+                  className="min-h-[6.75rem] shrink-0"
+                  exportAttr="effectiveness"
+                >
+                  <div className="flex h-full flex-col justify-center space-y-2">
+                    {effectiveness.pct == null ? (
+                      <div className="flex h-10 items-center justify-center rounded-md bg-slate-100 px-2">
+                        <p className="text-center text-[11px] font-medium italic text-slate-500">
+                          {INSUFFICIENT_DATA_LABEL}
+                        </p>
+                      </div>
+                    ) : (
+                      <>
+                        <p className="text-center text-[11px] font-semibold text-slate-800">
+                          {`${effectiveness.pct}%`}
+                        </p>
+                        <div className="flex h-3 overflow-hidden rounded-sm bg-slate-100">
+                          <div
+                            className="h-full transition-all"
+                            style={{
+                              width: `${effectiveness.pct}%`,
+                              background: "#16A34A",
+                            }}
+                            title={`Helpful: ${effectiveness.helpful.toLocaleString()}`}
+                          />
+                          <div
+                            className="h-full transition-all"
+                            style={{
+                              width: `${100 - effectiveness.pct}%`,
+                              background: "#f87171",
+                            }}
+                            title={`Not Helpful: ${effectiveness.notHelpful.toLocaleString()}`}
+                          />
+                        </div>
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-500">
+                          <span className="inline-flex items-center gap-1">
+                            <span
+                              className="h-2 w-2 rounded-sm"
+                              style={{ background: "#16A34A" }}
+                            />
+                            Helpful{" "}
+                            <span className="font-semibold text-slate-700">
+                              {effectiveness.helpful.toLocaleString()}
+                            </span>
+                          </span>
+                          <span className="inline-flex items-center gap-1">
+                            <span
+                              className="h-2 w-2 rounded-sm"
+                              style={{ background: "#f87171" }}
+                            />
+                            Not Helpful{" "}
+                            <span className="font-semibold text-slate-700">
+                              {effectiveness.notHelpful.toLocaleString()}
+                            </span>
+                          </span>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                </Panel>
+              </div>
+
+              {/* Right: Top Features fills; Personalize same height band as Effectiveness */}
+              <div className="flex min-h-0 min-w-0 flex-col gap-3" data-export-right-col>
+                <Panel
+                  label="Top Features"
+                  info={CHART_INFO.topFeatures}
+                  className="flex-1"
+                  exportAttr="features"
+                >
+                  {topFeatures.length === 0 ? (
+                    <p className="py-6 text-center text-xs text-slate-400">
+                      No feature usage for selection
+                    </p>
                   ) : (
-                    <>
-                      <p className="text-center text-[11px] font-semibold text-slate-800">
-                        {`${effectiveness.pct}%`}
-                      </p>
-                      <div className="flex h-3 overflow-hidden rounded-sm bg-slate-100">
-                        <div
-                          className="h-full transition-all"
-                          style={{
-                            width: `${effectiveness.pct}%`,
-                            background: "#16A34A",
-                          }}
-                          title={`Helpful: ${effectiveness.helpful.toLocaleString()}`}
-                        />
-                        <div
-                          className="h-full transition-all"
-                          style={{
-                            width: `${100 - effectiveness.pct}%`,
-                            background: "#f87171",
-                          }}
-                          title={`Not Helpful: ${effectiveness.notHelpful.toLocaleString()}`}
-                        />
-                      </div>
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-500">
-                        <span className="inline-flex items-center gap-1">
-                          <span className="h-2 w-2 rounded-sm" style={{ background: "#16A34A" }} />
-                          Helpful{" "}
-                          <span className="font-semibold text-slate-700">
-                            {effectiveness.helpful.toLocaleString()}
-                          </span>
-                        </span>
-                        <span className="inline-flex items-center gap-1">
-                          <span className="h-2 w-2 rounded-sm" style={{ background: "#f87171" }} />
-                          Not Helpful{" "}
-                          <span className="font-semibold text-slate-700">
-                            {effectiveness.notHelpful.toLocaleString()}
-                          </span>
-                        </span>
-                      </div>
-                    </>
+                    <div className="flex h-full flex-col justify-between gap-2">
+                      {topFeatures.map((f) => {
+                        // True proportional width vs top feature (no min clamp — that made post-#1 bars look identical).
+                        const pct =
+                          maxFeatureUsers > 0
+                            ? clamp((f.users / maxFeatureUsers) * 100, 0, 100)
+                            : 0;
+                        return (
+                          <div
+                            key={f.page}
+                            className="relative h-7 overflow-hidden rounded-md"
+                            style={{ background: "#e2e8f0" }}
+                          >
+                            <div
+                              className="absolute inset-y-0 left-0 transition-all"
+                              style={{
+                                width: `${pct}%`,
+                                background: FEATURE_BAR_COLOR,
+                              }}
+                            />
+                            <span
+                              className="absolute left-2.5 top-1/2 z-10 max-w-[55%] -translate-y-1/2 truncate text-[11px] font-semibold"
+                              style={{ color: FEATURE_BAR_TEXT }}
+                              title={f.label}
+                            >
+                              {f.label}
+                            </span>
+                            <span
+                              className="absolute right-2 top-1/2 z-10 -translate-y-1/2 text-[11px] font-bold tabular-nums"
+                              style={{ color: FEATURE_BAR_TEXT }}
+                            >
+                              {f.users.toLocaleString()}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
                   )}
-                </div>
-              </Panel>
-            </div>
+                </Panel>
 
-            {/* Right: Top Features fills; Personalize same height band as Effectiveness */}
-            <div className="flex min-h-0 min-w-0 flex-col gap-3" data-export-right-col>
-              <Panel label="Top Features" className="flex-1" exportAttr="features">
-                {topFeatures.length === 0 ? (
-                  <p className="py-6 text-center text-xs text-slate-400">
-                    No feature usage for selection
-                  </p>
-                ) : (
-                  <div className="flex h-full flex-col justify-between gap-2">
-                    {topFeatures.map((f) => {
-                      // True proportional width vs top feature (no min clamp — that made post-#1 bars look identical).
-                      const pct =
-                        maxFeatureUsers > 0 ? clamp((f.users / maxFeatureUsers) * 100, 0, 100) : 0;
-                      return (
+                <Panel
+                  label="Personalize"
+                  info={CHART_INFO.personalize}
+                  className="min-h-[6.75rem] shrink-0"
+                  exportAttr="personalize"
+                >
+                  <div className="flex h-full flex-col justify-center space-y-1.5">
+                    {personalize.pct == null ? (
+                      <div className="flex h-7 items-center justify-center rounded-md bg-slate-100 px-2">
+                        <p className="text-center text-[11px] font-medium italic text-slate-500">
+                          {INSUFFICIENT_DATA_LABEL}
+                        </p>
+                      </div>
+                    ) : (
+                      <>
                         <div
-                          key={f.page}
                           className="relative h-7 overflow-hidden rounded-md"
                           style={{ background: "#e2e8f0" }}
                         >
                           <div
                             className="absolute inset-y-0 left-0 transition-all"
                             style={{
-                              width: `${pct}%`,
+                              width: `${Math.max(clamp(personalize.pct, 0, 100), 18)}%`,
                               background: FEATURE_BAR_COLOR,
                             }}
                           />
                           <span
-                            className="absolute left-2.5 top-1/2 z-10 max-w-[55%] -translate-y-1/2 truncate text-[11px] font-semibold"
+                            className="absolute left-2.5 top-1/2 z-10 -translate-y-1/2 whitespace-nowrap text-[10px] font-bold uppercase tracking-wide"
                             style={{ color: FEATURE_BAR_TEXT }}
-                            title={f.label}
                           >
-                            {f.label}
+                            Personalize
                           </span>
                           <span
-                            className="absolute right-2 top-1/2 z-10 -translate-y-1/2 text-[11px] font-bold tabular-nums"
+                            className="absolute right-2 top-1/2 z-20 -translate-y-1/2 text-[11px] font-bold tabular-nums"
                             style={{ color: FEATURE_BAR_TEXT }}
                           >
-                            {f.users.toLocaleString()}
+                            {`${personalize.pct}% · ${personalize.users.toLocaleString()}`}
                           </span>
                         </div>
-                      );
-                    })}
+                        <p className="text-right text-[10px] text-slate-500">
+                          % of users - no. of users
+                        </p>
+                      </>
+                    )}
                   </div>
-                )}
-              </Panel>
-
-              <Panel
-                label="Personalize"
-                className="min-h-[6.75rem] shrink-0"
-                exportAttr="personalize"
-              >
-                <div className="flex h-full flex-col justify-center space-y-1.5">
-                  {personalize.pct == null ? (
-                    <div className="flex h-7 items-center justify-center rounded-md bg-slate-100 px-2">
-                      <p className="text-center text-[11px] font-medium italic text-slate-500">
-                        {INSUFFICIENT_DATA_LABEL}
-                      </p>
-                    </div>
-                  ) : (
-                    <>
-                      <div
-                        className="relative h-7 overflow-hidden rounded-md"
-                        style={{ background: "#e2e8f0" }}
-                      >
-                        <div
-                          className="absolute inset-y-0 left-0 transition-all"
-                          style={{
-                            width: `${Math.max(clamp(personalize.pct, 0, 100), 18)}%`,
-                            background: FEATURE_BAR_COLOR,
-                          }}
-                        />
-                        <span
-                          className="absolute left-2.5 top-1/2 z-10 -translate-y-1/2 whitespace-nowrap text-[10px] font-bold uppercase tracking-wide"
-                          style={{ color: FEATURE_BAR_TEXT }}
-                        >
-                          Personalize
-                        </span>
-                        <span
-                          className="absolute right-2 top-1/2 z-20 -translate-y-1/2 text-[11px] font-bold tabular-nums"
-                          style={{ color: FEATURE_BAR_TEXT }}
-                        >
-                          {`${personalize.pct}% · ${personalize.users.toLocaleString()}`}
-                        </span>
-                      </div>
-                      <p className="text-right text-[10px] text-slate-500">
-                        % of users - no. of users
-                      </p>
-                    </>
-                  )}
-                </div>
-              </Panel>
+                </Panel>
+              </div>
             </div>
-          </div>
+          )}
 
-          {/* Bottom: Highlights — view by default; editor opens inline on Edit */}
-          <div data-export-bottom-row>
+          {/* Bottom: Highlights — full width under charts; editor opens inline on Edit */}
+          <div className="w-full" data-export-bottom-row>
             <Panel
-              className="min-h-[7rem]"
+              label="Highlights"
+              info={CHART_INFO.highlights}
+              className="min-h-[7rem] w-full"
               exportAttr="bottom-panel"
               headerAction={
                 !highlightsEditing ? (
