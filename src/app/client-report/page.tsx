@@ -56,6 +56,7 @@ interface WellbeingAnalyticsRecord {
   platformKey: string;
   tId: string;
   department: string | null;
+  officeLocation?: string | null;
   year: number;
   month: number;
   wellbeingIndex: number | null;
@@ -73,6 +74,37 @@ interface WellbeingAnalyticsRecord {
   effectiveness: number | null;
   userCount?: number | null;
   usersWithData?: number | null;
+}
+
+/** Period-weighted WI bar for Type 3 department/location charts. */
+export type WiBreakdownBar = {
+  label: string;
+  wellbeingIndex: number;
+  totalCount: number;
+};
+
+function aggregateWiBreakdownBars(
+  records: WellbeingAnalyticsRecord[],
+  keyField: "department" | "officeLocation",
+): WiBreakdownBar[] {
+  const byLabel = new Map<string, { weightedSum: number; weight: number }>();
+  for (const record of records) {
+    if (record.wellbeingIndex == null) continue;
+    const raw = record[keyField];
+    const label = String(raw ?? "").trim() || "Unassigned";
+    const weight = record.totalCount != null && record.totalCount > 0 ? record.totalCount : 1;
+    const existing = byLabel.get(label) || { weightedSum: 0, weight: 0 };
+    existing.weightedSum += record.wellbeingIndex * weight;
+    existing.weight += weight;
+    byLabel.set(label, existing);
+  }
+  return [...byLabel.entries()]
+    .map(([label, { weightedSum, weight }]) => ({
+      label,
+      wellbeingIndex: Number((weightedSum / weight).toFixed(1)),
+      totalCount: weight,
+    }))
+    .sort((a, b) => b.wellbeingIndex - a.wellbeingIndex || a.label.localeCompare(b.label));
 }
 
 interface WellbeingAnalyticsResponse {
@@ -589,6 +621,8 @@ export default function WellbeingAnalyticsPage() {
   const [driverRows, setDriverRows] = useState<DriverMonthRow[]>([]);
   const [categoryRows, setCategoryRows] = useState<CategoryMonthRow[]>([]);
   const [featureUsageRows, setFeatureUsageRows] = useState<FeatureUsageRow[]>([]);
+  const [departmentWiBars, setDepartmentWiBars] = useState<WiBreakdownBar[]>([]);
+  const [locationWiBars, setLocationWiBars] = useState<WiBreakdownBar[]>([]);
   const [orgSummaryRows, setOrgSummaryRows] = useState<OrgSummaryResult[]>([]);
   const [orgPeriodSummaryRows, setOrgPeriodSummaryRows] = useState<OrgSummaryResult[]>([]);
   const [mauMonthlyRows, setMauMonthlyRows] = useState<
@@ -730,6 +764,8 @@ export default function WellbeingAnalyticsPage() {
     setDriverRows([]);
     setCategoryRows([]);
     setFeatureUsageRows([]);
+    setDepartmentWiBars([]);
+    setLocationWiBars([]);
     setOrgSummaryRows([]);
     setOrgPeriodSummaryRows([]);
     setMauMonthlyRows([]);
@@ -1234,6 +1270,8 @@ export default function WellbeingAnalyticsPage() {
     setDriverRows([]);
     setCategoryRows([]);
     setFeatureUsageRows([]);
+    setDepartmentWiBars([]);
+    setLocationWiBars([]);
     setOrgSummaryRows([]);
     setOrgPeriodSummaryRows([]);
     setMauMonthlyRows([]);
@@ -1242,6 +1280,8 @@ export default function WellbeingAnalyticsPage() {
 
     const batches = chunk(selectedOrgs, TENANT_BATCH_SIZE);
     const allRecords: WellbeingAnalyticsRecord[] = [];
+    const allDepartmentRecords: WellbeingAnalyticsRecord[] = [];
+    const allLocationRecords: WellbeingAnalyticsRecord[] = [];
     const allDriverRecords: EmotionalDriverAnalyticsRecord[] = [];
     const allCategoryRecords: EmotionalCategoryAnalyticsRecord[] = [];
     const allFeatureUsageRecords: FeatureUsageAnalyticsRecord[] = [];
@@ -1255,8 +1295,23 @@ export default function WellbeingAnalyticsPage() {
     const endMonth = selectedMonths[selectedMonths.length - 1];
     const startMonth = selectedMonths[0];
     const wellbeingLookbackByYear = monthsEndingAtByYear(yearNum, endMonth, 6);
-    // Feature usage lookback for rolling 6-month Effectiveness / Personalize on the dashboard.
-    const featureLookbackByYear = wellbeingLookbackByYear;
+    // Feature usage: keep 6-month lookback for Effectiveness/Personalize, and include every
+    // selected month so Top Features matches the selected duration.
+    const featureLookbackByYear = (() => {
+      const byYear = new Map<number, Set<number>>();
+      for (const slot of wellbeingLookbackByYear) {
+        byYear.set(slot.year, new Set(slot.months));
+      }
+      const selected = byYear.get(yearNum) || new Set<number>();
+      for (const m of selectedMonths) selected.add(m);
+      byYear.set(yearNum, selected);
+      return [...byYear.entries()]
+        .sort((a, b) => a[0] - b[0])
+        .map(([yr, mos]) => ({
+          year: yr,
+          months: [...mos].sort((a, b) => a - b),
+        }));
+    })();
     // Lifetime MAU = year-to-date (all months through now for current year; full year for past).
     const lifetimeMonths =
       yearNum < currentYear
@@ -1351,14 +1406,32 @@ export default function WellbeingAnalyticsPage() {
           }),
         );
 
+        const periodWiPayload = {
+          platformKey: platform,
+          tIds,
+          year: yearNum,
+          months: selectedMonths,
+          ...attributeFilters,
+        };
+
         const requests: [
           Promise<WellbeingAnalyticsResponse[]>,
           Promise<EmotionalDriverAnalyticsResponse>,
           Promise<FeatureUsageAnalyticsResponse[]>,
+          Promise<WellbeingAnalyticsResponse>,
+          Promise<WellbeingAnalyticsResponse>,
         ] = [
           Promise.all(wellbeingRequests),
           post<EmotionalDriverAnalyticsResponse>("/admin/emotional-drivers-analytics", payloadBase),
           Promise.all(featureUsageRequests),
+          post<WellbeingAnalyticsResponse>("/admin/wellbeing-analytics", {
+            ...periodWiPayload,
+            viewMode: "department",
+          }),
+          post<WellbeingAnalyticsResponse>("/admin/wellbeing-analytics", {
+            ...periodWiPayload,
+            viewMode: "location",
+          }),
         ];
 
         const chatMonthlyPromises = batch.map((org) =>
@@ -1379,11 +1452,19 @@ export default function WellbeingAnalyticsPage() {
           Promise.all(chatMonthlyPromises),
         ]);
 
-        const [wellbeingResponses, driversResponse, featureUsageResponses] = coreResults;
+        const [
+          wellbeingResponses,
+          driversResponse,
+          featureUsageResponses,
+          departmentWiResponse,
+          locationWiResponse,
+        ] = coreResults;
 
         for (const wellbeingResponse of wellbeingResponses) {
           allRecords.push(...(wellbeingResponse?.records || []));
         }
+        allDepartmentRecords.push(...(departmentWiResponse?.records || []));
+        allLocationRecords.push(...(locationWiResponse?.records || []));
         allDriverRecords.push(...(driversResponse?.records || []));
         allCategoryRecords.push(...(driversResponse?.categoryRecords || []));
         for (const featureUsageResponse of featureUsageResponses) {
@@ -1397,6 +1478,8 @@ export default function WellbeingAnalyticsPage() {
 
         if (requestId !== requestRef.current) return;
         setRows(mapRecords(allRecords));
+        setDepartmentWiBars(aggregateWiBreakdownBars(allDepartmentRecords, "department"));
+        setLocationWiBars(aggregateWiBreakdownBars(allLocationRecords, "officeLocation"));
         setDriverRows(mapDriverRecords(allDriverRecords));
         setCategoryRows(mapCategoryRecords(allCategoryRecords));
         setFeatureUsageRows(mapFeatureUsageRecords(allFeatureUsageRecords));
@@ -1552,6 +1635,8 @@ export default function WellbeingAnalyticsPage() {
         setDriverRows([]);
         setCategoryRows([]);
         setFeatureUsageRows([]);
+        setDepartmentWiBars([]);
+        setLocationWiBars([]);
         setOrgSummaryRows([]);
         setOrgPeriodSummaryRows([]);
         setMauMonthlyRows([]);
@@ -1718,6 +1803,8 @@ export default function WellbeingAnalyticsPage() {
             orgPeriodSummaryRows={orgPeriodSummaryRows}
             mauMonthlyRows={mauMonthlyRows}
             chatMonthlyRows={chatMonthlyRows}
+            departmentWiBars={departmentWiBars}
+            locationWiBars={locationWiBars}
           />
         )}
 
