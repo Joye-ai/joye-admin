@@ -1694,7 +1694,7 @@ export function WellbeingDashboard({
             remember(label);
             label.style.fontSize = `${fontPx}px`;
             label.style.fontWeight = "700";
-            label.style.webkitFontSmoothing = "antialiased";
+            label.style.setProperty("-webkit-font-smoothing", "antialiased");
             label.style.textRendering = "geometricPrecision";
             if (label.getAttribute("data-export-wi-bar-label") === "true") {
               label.style.maxWidth = "58%";
