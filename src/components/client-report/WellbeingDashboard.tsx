@@ -179,6 +179,12 @@ export type DashboardWellbeingRow = {
   wellbeingIndex: number | null;
   /** Brew + gratitude + MM counts — used to weight WI across orgs/months. */
   totalCount?: number | null;
+  /** Daily Brew session/check-in count for Top Features. */
+  brewCount?: number | null;
+  /** Mindful Minute answer count for Top Features. */
+  mmCount?: number | null;
+  /** Stress Buster starts (Σ Brew.stressBustersStartCount) for Top Features. */
+  stressBustersStartCount?: number | null;
   helpful: number | null;
   notHelpful: number | null;
   effectiveness: number | null;
@@ -237,6 +243,8 @@ export type DashboardWiBar = {
   label: string;
   wellbeingIndex: number;
   totalCount?: number;
+  /** totalCount ≤ 10 — muted bar at end labeled insufficient data. */
+  insufficientData?: boolean;
 };
 
 type Props = {
@@ -256,6 +264,10 @@ type Props = {
   departmentWiBars?: DashboardWiBar[];
   /** Type 3: location-wise period WI bars. */
   locationWiBars?: DashboardWiBar[];
+  /** Selected department filter values (empty = all). */
+  selectedDepartments?: string[];
+  /** Selected office location filter values (empty = all). */
+  selectedLocations?: string[];
 };
 
 function formatMonthsTenure(year: number, months: number[]): string {
@@ -324,11 +336,12 @@ function clamp(n: number, min: number, max: number) {
 
 /**
  * RISKS avg score (lower is better) — opposite of Drivers:
- * ≤3.9 green, ≥4 & <7 orange, ≥7 red.
+ * ≤3.9 green, 4–5 light green (same as WI 6–7), >5 & <7 orange, ≥7 red.
  */
 function riskAvgBarColor(score: number | null): string {
   if (score == null) return "#cbd5e1";
   if (score <= 3.9) return "#16a34a";
+  if (score <= 5) return "#84cc16";
   if (score < 7) return "#eab308";
   return "#dc2626";
 }
@@ -346,12 +359,13 @@ function riskPctBarColor(pctAtOrAbove7: number | null): string {
 
 /**
  * DRIVERS avg score (higher is better):
- * ≤3.9 red, ≥4 & <7 orange, ≥7 green.
+ * ≤3.9 red, ≥4 & <6 orange, 6–7 light green (same as WI), ≥7 green.
  */
 function driverAvgBarColor(score: number | null): string {
   if (score == null) return "#cbd5e1";
   if (score <= 3.9) return "#dc2626";
-  if (score < 7) return "#eab308";
+  if (score < 6) return "#eab308";
+  if (score < 7) return "#84cc16";
   return "#16a34a";
 }
 
@@ -371,6 +385,8 @@ type ChartInfoTip = {
   fields: string;
   tenure: string;
   formula: string;
+  /** Optional separate formula for the pinned All summary bar. */
+  allFormula?: string;
   note?: string;
 };
 
@@ -380,6 +396,7 @@ function chartInfoAriaLabel(info: ChartInfoTip): string {
     `Fields: ${info.fields}`,
     `Tenure: ${info.tenure}`,
     `Formula: ${info.formula}`,
+    info.allFormula ? `All formula: ${info.allFormula}` : null,
     info.note ? `Note: ${info.note}` : null,
   ]
     .filter(Boolean)
@@ -408,6 +425,7 @@ function ChartInfoIcon({ info }: { info: ChartInfoTip }) {
     { label: "Tenure", value: info.tenure },
     { label: "Formula", value: info.formula },
   ];
+  if (info.allFormula) rows.push({ label: "All formula", value: info.allFormula });
   if (info.note) rows.push({ label: "Note", value: info.note });
 
   return (
@@ -884,6 +902,8 @@ function ZoneMeterGroup({
   zones,
   avgMarkers = [],
   avgZones = [],
+  avgCaption = "Average score",
+  avgHint,
   pctCaption = "% users with score >7",
 }: {
   items: ZoneMeterItem[];
@@ -894,6 +914,10 @@ function ZoneMeterGroup({
   avgMarkers?: ZoneMeterMarker[];
   /** Colored zone labels under the average (left) bars — same style as Caution/Urgent/etc. */
   avgZones?: Array<{ label: string; color: string }>;
+  /** Caption under the left-hand (average score) bars. */
+  avgCaption?: string;
+  /** Parenthetical good/ideal tip — emerald like Wellbeing Index. */
+  avgHint?: string;
   /** Caption under the right-hand (% users) bars. */
   pctCaption?: string;
 }) {
@@ -976,8 +1000,11 @@ function ZoneMeterGroup({
           </div>
         </div>
         <div className="grid grid-cols-2 gap-2 pt-0.5">
-          <p className="text-center text-[10px] font-medium leading-none text-black">
-            Average score
+          <p className="text-center text-[10px] font-medium leading-snug text-black">
+            {avgCaption}
+            {avgHint ? (
+              <span className="text-[11px] text-emerald-800">{` (${avgHint})`}</span>
+            ) : null}
           </p>
           <p className="text-center text-[10px] font-medium leading-none text-black">
             {pctCaption}
@@ -1041,11 +1068,12 @@ const CHART_INFO: Record<string, ChartInfoTip> = {
     formula: "helpful ÷ (helpful + notHelpful) × 100 · Green = helpful · Red = notHelpful",
   },
   topFeatures: {
-    record: "Feature usage analytics (+ chat monthly for Chat)",
+    record: "Feature usage + wellbeing analytics (+ chat monthly for Chat)",
     fields:
-      "page, label, usersWithFeature, totalViews, year, month · Chat uses sessionCount from chat monthly",
+      "page, label, usersWithFeature, totalViews · Daily Brew = brewCount · Mindful Minute = mmCount · Stress Buster = stressBustersStartCount · Chat = sessionCount",
     tenure: "All selected months",
-    formula: "Top 10 by usersWithFeature (Chat by sessionCount); bar length relative to #1",
+    formula:
+      "Most features: Σ usersWithFeature · Daily Brew: Σ brewCount · Mindful Minute: Σ mmCount · Stress Buster: Σ Brew.stressBustersStartCount · Chat: Σ sessionCount; top 10 by that value",
     note: "Excludes page: home, app-open, error, dashboard, personalize.",
   },
   personalize: {
@@ -1060,14 +1088,16 @@ const CHART_INFO: Record<string, ChartInfoTip> = {
     fields: "officeLocation, wellbeingIndex, totalCount, year, month",
     tenure: "All selected months",
     formula:
-      "Per location: Σ(wellbeingIndex × totalCount) ÷ Σ(totalCount) · Bar fill = score on 0–10 scale",
+      "Per location: Σ(wellbeingIndex × totalCount) ÷ Σ(totalCount) · n > 10 plotted normally · n ≤ 10 listed at end as Insufficient data",
+    allFormula: "All = Σ(WI × totalCount) ÷ Σ(totalCount) across locations with n > 10 only",
   },
   byDepartment: {
     record: "Wellbeing analytics (viewMode: department)",
     fields: "department, wellbeingIndex, totalCount, year, month",
     tenure: "All selected months",
     formula:
-      "Per department: Σ(wellbeingIndex × totalCount) ÷ Σ(totalCount) · Bar fill = score on 0–10 scale",
+      "Per department: Σ(wellbeingIndex × totalCount) ÷ Σ(totalCount) · n > 10 plotted normally · n ≤ 10 listed at end as Insufficient data",
+    allFormula: "All = Σ(WI × totalCount) ÷ Σ(totalCount) across departments with n > 10 only",
   },
   highlights: {
     record: "Not from analytics — manual notes",
@@ -1090,6 +1120,8 @@ export function WellbeingDashboard({
   mauMonthlyRows = [],
   departmentWiBars = [],
   locationWiBars = [],
+  selectedDepartments = [],
+  selectedLocations = [],
 }: Props) {
   const dashboardExportRef = useRef<HTMLDivElement>(null);
   const [exportingDashboard, setExportingDashboard] = useState(false);
@@ -1113,6 +1145,16 @@ export function WellbeingDashboard({
     if (!selectedMonths.length) return String(year);
     return formatMonthsTenure(year, selectedMonths);
   }, [year, selectedMonths]);
+
+  const departmentsLabel = useMemo(() => {
+    if (!selectedDepartments.length) return "All departments";
+    return selectedDepartments.join(", ");
+  }, [selectedDepartments]);
+
+  const locationsLabel = useMemo(() => {
+    if (!selectedLocations.length) return "All locations";
+    return selectedLocations.join(", ");
+  }, [selectedLocations]);
 
   const openHighlightsEditor = () => {
     const { columns } = unwrapHighlightsColumns(highlightsHtml);
@@ -1296,6 +1338,30 @@ export function WellbeingDashboard({
       byPage.set(page, existing);
     }
 
+    // Daily Brew / MM / Stress Buster: use wellbeing count fields (not unique users / app stars).
+    let brewCountSum = 0;
+    let mmCountSum = 0;
+    let stressBustersStartSum = 0;
+    for (const row of wellbeingRows) {
+      if (row.year !== year || !topFeatureMonths.has(row.month)) continue;
+      brewCountSum += row.brewCount || 0;
+      mmCountSum += row.mmCount || 0;
+      stressBustersStartSum += row.stressBustersStartCount || 0;
+    }
+    if (brewCountSum > 0) {
+      byPage.set("daily-brew", { label: "Daily Brew", users: brewCountSum, views: 0 });
+    }
+    if (mmCountSum > 0) {
+      byPage.set("mindful-minute", { label: "Mindful Minute", users: mmCountSum, views: 0 });
+    }
+    if (stressBustersStartSum > 0) {
+      byPage.set("stress-buster", {
+        label: "Stress Buster",
+        users: stressBustersStartSum,
+        views: 0,
+      });
+    }
+
     // Chat = total sessions for the same selected duration as Monthly Chat Total Sessions.
     let chatSessions = 0;
     for (const row of chatMonthlyRows) {
@@ -1314,7 +1380,7 @@ export function WellbeingDashboard({
       .map(([page, v]) => ({ page, ...v }))
       .sort((a, b) => b.users - a.users)
       .slice(0, 10);
-  }, [featureRows, chatMonthlyRows, topFeatureMonths, year]);
+  }, [featureRows, chatMonthlyRows, wellbeingRows, topFeatureMonths, year]);
 
   const maxFeatureUsers = Math.max(...topFeatures.map((f) => f.users), 1);
   /**
@@ -1338,66 +1404,131 @@ export function WellbeingDashboard({
     if (!bars.length) {
       return <p className="py-6 text-center text-xs text-slate-400">{emptyLabel}</p>;
     }
-    // Explicit flex columns (not CSS grid-auto-flow) so html-to-image PDF keeps the layout.
-    // Screen: 2 cols; PDF export: 4 cols so dept/location fit on one 16:9 page.
-    const cols = wiBarColumnCount(bars.length, exportingDashboard);
-    const rows = Math.ceil(bars.length / cols);
-    const columns: DashboardWiBar[][] = Array.from({ length: cols }, () => []);
-    bars.forEach((bar, index) => {
-      const colIdx = Math.min(cols - 1, Math.floor(index / rows));
-      columns[colIdx].push(bar);
-    });
 
-    const renderBar = (bar: DashboardWiBar) => {
-      // Width is absolute on the 0–10 WI scale (same as the ODU meter).
-      const pct = clamp((bar.wellbeingIndex / 10) * 100, 0, 100);
+    const sufficientBars = bars.filter((b) => !b.insufficientData);
+    const insufficientBars = bars.filter((b) => b.insufficientData);
+    // All uses n > 10 bars only (same population as the main chart).
+    const allSource = sufficientBars.length ? sufficientBars : bars;
+    let allWeightedSum = 0;
+    let allWeight = 0;
+    for (const bar of allSource) {
+      const weight = bar.totalCount != null && bar.totalCount > 0 ? bar.totalCount : 1;
+      allWeightedSum += bar.wellbeingIndex * weight;
+      allWeight += weight;
+    }
+    const allBar: DashboardWiBar = {
+      label: "All",
+      wellbeingIndex: Number((allWeightedSum / allWeight).toFixed(1)),
+      totalCount: allWeight,
+    };
+
+    // Column-first (screen + PDF): fill col 1 top→bottom, then col 2, then col 3…
+    // Order is all sufficient first, then insufficient — so cols fill with data
+    // bars before any insufficient. Export uses 4 cols via exportingDashboard.
+    const cols = wiBarColumnCount(
+      Math.max(sufficientBars.length + insufficientBars.length, 1),
+      exportingDashboard,
+    );
+    const orderedBars = [...sufficientBars, ...insufficientBars];
+
+    const columns: DashboardWiBar[][] = Array.from({ length: cols }, () => []);
+    if (orderedBars.length) {
+      const rowsPerCol = Math.ceil(orderedBars.length / cols) || 1;
+      let index = 0;
+      for (let c = 0; c < cols; c++) {
+        for (let r = 0; r < rowsPerCol && index < orderedBars.length; r++) {
+          columns[c].push(orderedBars[index++]);
+        }
+      }
+    }
+
+    const renderBar = (bar: DashboardWiBar, opts?: { all?: boolean }) => {
+      const isAll = Boolean(opts?.all);
+      const isInsufficient = Boolean(bar.insufficientData) && !isAll;
+      const pct = isInsufficient ? 0 : clamp((bar.wellbeingIndex / 10) * 100, 0, 100);
       const fill = wiGaugeBarColor(bar.wellbeingIndex);
+      const tip = isInsufficient
+        ? `${bar.label} — insufficient data (n=${bar.totalCount ?? 0} ≤ 10)`
+        : bar.label;
       return (
         <div
-          key={bar.label}
-          className="relative h-7 min-h-[1.75rem] shrink-0 overflow-hidden rounded-md"
-          style={{ background: "#e2e8f0" }}
-          data-export-wi-bar="true"
+          key={isAll ? "__all__" : `${bar.label}-${isInsufficient ? "insuff" : "ok"}`}
+          className={`relative h-7 min-h-[1.75rem] w-full shrink-0 overflow-hidden rounded-md ${
+            isAll ? "ring-2 ring-sky-600 shadow-md ring-offset-2 ring-offset-sky-50" : ""
+          }`}
+          style={{
+            background: isAll ? "#e0f2fe" : isInsufficient ? "transparent" : "#e2e8f0",
+          }}
+          data-export-wi-bar={isAll ? undefined : "true"}
+          data-export-wi-all-bar={isAll ? "true" : undefined}
         >
-          <div
-            className="absolute inset-y-0 left-0 transition-all"
-            style={{
-              width: `${pct}%`,
-              background: fill,
-            }}
-          />
+          {!isInsufficient ? (
+            <div
+              className="absolute inset-y-0 left-0 transition-all"
+              style={{
+                width: `${pct}%`,
+                background: fill,
+              }}
+            />
+          ) : null}
           <span
-            className="absolute left-2.5 top-1/2 z-10 max-w-[55%] -translate-y-1/2 truncate text-[11px] font-semibold text-slate-800"
-            title={bar.label}
+            className={`absolute left-2.5 top-1/2 z-10 max-w-[48%] -translate-y-1/2 truncate ${
+              isInsufficient ? "text-slate-600" : "text-slate-800"
+            } ${isAll ? "text-[12px] font-bold" : "text-[11px] font-semibold"}`}
+            title={tip}
             data-export-wi-bar-label="true"
           >
             {bar.label}
           </span>
           <span
-            className="absolute right-2 top-1/2 z-10 -translate-y-1/2 text-[11px] font-bold tabular-nums text-slate-800"
+            className={`absolute right-2 top-1/2 z-10 max-w-[48%] -translate-y-1/2 truncate text-right font-bold tabular-nums ${
+              isInsufficient ? "text-[10px] text-slate-500" : "text-[11px] text-slate-800"
+            } ${isAll ? "!text-[12px]" : ""}`}
             data-export-wi-bar-value="true"
+            title={tip}
           >
-            {`${bar.wellbeingIndex.toFixed(1)}/10`}
+            {isInsufficient ? "Insufficient data" : bar.wellbeingIndex.toFixed(1)}
           </span>
         </div>
       );
     };
 
     return (
-      <div
-        className="flex min-h-0 flex-1 gap-2 overflow-y-auto"
-        data-export-wi-bars="true"
-        data-export-wi-cols={String(cols)}
-      >
-        {columns.map((colBars, colIdx) => (
-          <div
-            key={`wi-col-${colIdx}`}
-            className="flex min-w-0 flex-1 flex-col gap-2"
-            data-export-wi-col="true"
-          >
-            {colBars.map(renderBar)}
+      <div className="flex min-h-0 flex-1 flex-col gap-2" data-export-wi-panel="true">
+        <div
+          className="shrink-0 rounded-md bg-sky-50/80 px-2 pb-5 pt-5"
+          data-export-wi-all-wrap="true"
+        >
+          <div className="flex justify-center" data-export-wi-all-row="true">
+            <div
+              className="min-w-0"
+              style={{
+                width: `calc((100% - ${(cols - 1) * 0.5}rem) / ${cols})`,
+              }}
+            >
+              {renderBar(allBar, { all: true })}
+            </div>
           </div>
-        ))}
+        </div>
+        <div
+          className="flex min-h-0 flex-1 gap-2 overflow-y-auto"
+          data-export-wi-bars="true"
+          data-export-wi-cols={String(cols)}
+        >
+          {orderedBars.length ? (
+            columns.map((colBars, colIdx) => (
+              <div
+                key={`wi-col-${colIdx}`}
+                className="flex min-w-0 flex-1 flex-col gap-2"
+                data-export-wi-col="true"
+              >
+                {colBars.map((bar) => renderBar(bar))}
+              </div>
+            ))
+          ) : (
+            <p className="w-full py-6 text-center text-xs text-slate-400">{emptyLabel}</p>
+          )}
+        </div>
       </div>
     );
   };
@@ -1487,8 +1618,13 @@ export function WellbeingDashboard({
     };
 
     try {
+      // Only snapshot each node once (first = pre-export). Re-remembering the same
+      // node after PDF tweaks would restore those tweaks and scatter the live UI.
       const restoreChildren: Array<{ el: HTMLElement; cssText: string }> = [];
+      const rememberedEls = new WeakSet<HTMLElement>();
       const remember = (el: HTMLElement) => {
+        if (rememberedEls.has(el)) return;
+        rememberedEls.add(el);
         restoreChildren.push({ el, cssText: el.style.cssText });
       };
 
@@ -1645,9 +1781,10 @@ export function WellbeingDashboard({
           }),
           1,
         );
+        const allBarReserve = 72; /* pinned All summary bar + padding + divider */
         const availableBarsH = Math.max(
           200,
-          exportHeight - 72 /* header */ - 24 /* padding */ - 52 /* panel chrome */,
+          exportHeight - 72 /* header */ - 24 /* padding */ - 52 /* panel chrome */ - allBarReserve,
         );
         const gapPx = densestPerCol > 24 ? 2 : densestPerCol > 16 ? 4 : 6;
         const barH = Math.max(
@@ -1656,6 +1793,58 @@ export function WellbeingDashboard({
         );
         const fontPx = barH >= 24 ? 12 : barH >= 18 ? 11 : barH >= 14 ? 10 : 9;
 
+        scope.querySelectorAll<HTMLElement>("[data-export-wi-panel]").forEach((panel) => {
+          remember(panel);
+          panel.style.display = "flex";
+          panel.style.flexDirection = "column";
+          panel.style.flex = "1 1 auto";
+          panel.style.height = "100%";
+          panel.style.minHeight = "0";
+          panel.style.gap = `${gapPx}px`;
+          panel.style.overflow = "hidden";
+        });
+        scope.querySelectorAll<HTMLElement>("[data-export-wi-all-wrap]").forEach((wrap) => {
+          remember(wrap);
+          wrap.style.flex = "0 0 auto";
+          wrap.style.width = "100%";
+          wrap.style.padding = "16px 8px";
+          wrap.style.background = "rgba(240, 249, 255, 0.85)";
+          wrap.style.borderRadius = "6px";
+        });
+        scope.querySelectorAll<HTMLElement>("[data-export-wi-all-row]").forEach((row) => {
+          remember(row);
+          row.style.display = "flex";
+          row.style.flexDirection = "row";
+          row.style.justifyContent = "center";
+          row.style.flex = "0 0 auto";
+          row.style.width = "100%";
+          const allCols = Math.max(
+            1,
+            Number(
+              row
+                .closest("[data-export-wi-panel]")
+                ?.querySelector("[data-export-wi-bars]")
+                ?.getAttribute("data-export-wi-cols") || "2",
+            ),
+          );
+          const child = row.firstElementChild as HTMLElement | null;
+          if (child) {
+            remember(child);
+            child.style.width = `calc((100% - ${(allCols - 1) * gapPx}px) / ${allCols})`;
+            child.style.minWidth = "0";
+          }
+        });
+        scope.querySelectorAll<HTMLElement>("[data-export-wi-all-bar]").forEach((bar) => {
+          remember(bar);
+          const allH = Math.max(barH + 2, 18);
+          bar.style.flex = "0 0 auto";
+          bar.style.height = `${allH}px`;
+          bar.style.minHeight = `${allH}px`;
+          bar.style.maxHeight = `${allH}px`;
+          bar.style.width = "100%";
+          bar.style.boxShadow = "0 0 0 2px #0284c7";
+          bar.style.background = "#e0f2fe";
+        });
         lists.forEach((list) => {
           remember(list);
           list.style.display = "flex";
@@ -1855,9 +2044,11 @@ export function WellbeingDashboard({
         const stamp = new Date().toISOString().slice(0, 10);
         pdf.save(`wellbeing-dashboard-${year}-${latestLabel}-${stamp}.pdf`);
       } finally {
-        restoreChildren.forEach(({ el, cssText }) => {
+        // Reverse so later page-loop tweaks cannot stick if anything was snapshotted twice.
+        for (let i = restoreChildren.length - 1; i >= 0; i--) {
+          const { el, cssText } = restoreChildren[i];
           el.style.cssText = cssText;
-        });
+        }
       }
     } catch (e) {
       console.error("Wellbeing Dashboard export failed:", e);
@@ -1871,48 +2062,68 @@ export function WellbeingDashboard({
       node.style.boxSizing = prev.boxSizing;
       node.style.overflow = prev.overflow;
       node.style.padding = prev.padding;
+      // Drop export column layout after styles are restored so the web UI does not keep PDF flex/heights.
       setExportingDashboard(false);
     }
   }, [exportingDashboard, year, latestLabel]);
 
   return (
     <div className="space-y-3 rounded-lg border border-slate-200 bg-slate-50/80 p-3 md:p-4">
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        <label className="flex items-center gap-1.5 text-[11px] text-slate-600">
+          <span className="font-medium">Chart</span>
+          <select
+            value={chartType}
+            onChange={(e) => setChartType(e.target.value as DashboardChartType)}
+            className="h-8 rounded-md border border-slate-300 bg-white px-2 text-[11px] font-medium text-slate-800 outline-none focus:border-sky-400"
+            title="Select dashboard chart layout"
+          >
+            {CHART_TYPE_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          loading={exportingDashboard}
+          onClick={handleExportDashboard}
+          className="!h-8 !px-3 !text-[11px]"
+          title="Export dashboard charts as 16:9 landscape PDF"
+        >
+          Export PDF
+        </Button>
+      </div>
       <div className="overflow-x-auto">
         <div ref={dashboardExportRef} className="min-w-[1400px] space-y-3 bg-slate-50/80 p-3">
-          <div className="relative rounded-md border border-sky-300/80 bg-gradient-to-r from-sky-50 to-white px-4 py-3 text-center">
-            <p className="mb-1.5 text-sm font-semibold text-slate-800">Joye Insights</p>
-            <p className="text-xs text-slate-500">Period: {monthsTenure}</p>
-            <div
-              className="absolute right-3 top-3 flex items-center gap-2"
-              data-export-ignore="true"
-            >
-              <label className="flex items-center gap-1.5 text-[11px] text-slate-600">
-                <span className="font-medium">Chart</span>
-                <select
-                  value={chartType}
-                  onChange={(e) => setChartType(e.target.value as DashboardChartType)}
-                  className="h-8 rounded-md border border-slate-300 bg-white px-2 text-[11px] font-medium text-slate-800 outline-none focus:border-sky-400"
-                  title="Select dashboard chart layout"
-                >
-                  {CHART_TYPE_OPTIONS.map((opt) => (
-                    <option key={opt.value} value={opt.value}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                loading={exportingDashboard}
-                onClick={handleExportDashboard}
-                className="!h-8 !px-3 !text-[11px]"
-                title="Export dashboard charts as 16:9 landscape PDF"
-              >
-                Export PDF
-              </Button>
+          <div className="relative flex items-center rounded-md border border-sky-300/80 bg-gradient-to-r from-sky-50 to-white px-4 py-3">
+            <div className="flex min-w-0 items-center gap-3">
+              {/* eslint-disable-next-line @next/next/no-img-element -- plain img captures reliably in PDF export */}
+              <img
+                src="/logo.png"
+                alt="Joye"
+                width={36}
+                height={36}
+                className="h-9 w-9 shrink-0 object-contain"
+              />
+              <p className="text-sm font-semibold text-slate-800">Joye Insights</p>
             </div>
+            {!isType3 ? (
+              <p
+                className="pointer-events-none absolute left-1/2 top-1/2 max-w-[46%] -translate-x-1/2 -translate-y-1/2 truncate text-center text-xs text-slate-500"
+                title={`Departments: ${departmentsLabel} · Locations: ${locationsLabel}`}
+              >
+                <span className="font-bold text-slate-600">Departments:</span> {departmentsLabel}
+                <span className="mx-2 text-slate-300">|</span>
+                <span className="font-bold text-slate-600">Locations:</span> {locationsLabel}
+              </p>
+            ) : null}
+            <p className="ml-auto shrink-0 text-xs text-slate-500">
+              <span className="font-bold">Period:</span> {monthsTenure}
+            </p>
           </div>
           {isType3 ? (
             <div
@@ -1960,11 +2171,11 @@ export function WellbeingDashboard({
                       <SemiGauge value={periodWellbeingAvg} caption="Period" />
                     </div>
                     <AreaTrend points={sixMonthTrendPoints} valueDomain="wellbeing" />
-                    <p className="absolute right-0 top-1/2 -translate-y-1/2 rotate-180 text-[9px] font-medium tracking-wide text-emerald-800 [writing-mode:vertical-rl]">
+                    <p className="absolute right-0 top-1/2 -translate-y-1/2 rotate-180 text-[10px] font-medium tracking-wide text-emerald-800 [writing-mode:vertical-rl]">
                       &gt;6 is good. &gt;7 is ideal.
                     </p>
                   </div>
-                  <p className="pt-3 text-left text-[10px] font-medium leading-relaxed text-slate-500">
+                  <p className="pt-3 text-center text-[10px] font-medium leading-relaxed text-slate-500">
                     Consolidated unit of Wellbeing across Stress, Anxiety, Irritability, Motivation,
                     Relationships, Optimism and Psychological Safety
                   </p>
@@ -2061,13 +2272,10 @@ export function WellbeingDashboard({
 
               {/* Middle: Risks + Drivers share space evenly; Effectiveness matches Personalize height */}
               <div className="flex min-h-0 min-w-0 flex-col gap-3" data-export-mid-col>
-                <Panel
-                  label="RISKS"
-                  subtitle={monthsTenure}
-                  info={CHART_INFO.risks}
-                  className="flex-1"
-                >
+                <Panel label="RISKS" info={CHART_INFO.risks} className="flex-1">
                   <ZoneMeterGroup
+                    avgCaption="Average score"
+                    avgHint="<5 is good, <4 is ideal"
                     pctCaption="% of Higher Risk users (score >7)"
                     avgMarkers={[
                       { at: avgScoreBarPct(4), color: "#16a34a", label: "4" },
@@ -2108,13 +2316,10 @@ export function WellbeingDashboard({
                   />
                 </Panel>
 
-                <Panel
-                  label="DRIVERS"
-                  subtitle={monthsTenure}
-                  info={CHART_INFO.drivers}
-                  className="flex-1"
-                >
+                <Panel label="DRIVERS" info={CHART_INFO.drivers} className="flex-1">
                   <ZoneMeterGroup
+                    avgCaption="Average score"
+                    avgHint=">6 is good. >7 is ideal"
                     pctCaption="% of More Driven users (score >7)"
                     avgMarkers={[
                       { at: avgScoreBarPct(4), color: "#dc2626", label: "4" },
