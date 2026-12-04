@@ -12,6 +12,7 @@ import {
   CardContent,
   CardHeader,
   CardTitle,
+  Input,
   Loader,
   MultiSelect,
   SearchableSelect,
@@ -33,6 +34,7 @@ interface WellbeingMonthRow {
   orgName: string;
   tId: string;
   department: string | null;
+  officeLocation: string | null;
   month: number;
   year: number;
   wellbeingIndex: number | null;
@@ -40,6 +42,7 @@ interface WellbeingMonthRow {
   brewCount: number | null;
   starRating: number | null;
   starRatingCount: number | null;
+  stressBustersStartCount: number | null;
   gratitude: number | null;
   gratitudeCount: number | null;
   mm: number | null;
@@ -64,6 +67,7 @@ interface WellbeingAnalyticsRecord {
   brewCount: number | null;
   starRating: number | null;
   starRatingCount: number | null;
+  stressBustersStartCount?: number | null;
   gratitude: number | null;
   gratitudeCount: number | null;
   mm: number | null;
@@ -81,7 +85,11 @@ export type WiBreakdownBar = {
   label: string;
   wellbeingIndex: number;
   totalCount: number;
+  /** True when totalCount ≤ 10 — shown at end as insufficient data. */
+  insufficientData?: boolean;
 };
+
+const WI_BAR_MIN_TOTAL_COUNT = 10;
 
 function aggregateWiBreakdownBars(
   records: WellbeingAnalyticsRecord[],
@@ -98,13 +106,160 @@ function aggregateWiBreakdownBars(
     existing.weight += weight;
     byLabel.set(label, existing);
   }
-  return [...byLabel.entries()]
-    .map(([label, { weightedSum, weight }]) => ({
-      label,
-      wellbeingIndex: Number((weightedSum / weight).toFixed(1)),
-      totalCount: weight,
-    }))
-    .sort((a, b) => b.wellbeingIndex - a.wellbeingIndex || a.label.localeCompare(b.label));
+  const byWi = (a: WiBreakdownBar, b: WiBreakdownBar) =>
+    b.wellbeingIndex - a.wellbeingIndex || a.label.localeCompare(b.label);
+  const bars = [...byLabel.entries()].map(([label, { weightedSum, weight }]) => ({
+    label,
+    wellbeingIndex: Number((weightedSum / weight).toFixed(1)),
+    totalCount: weight,
+    insufficientData: weight <= WI_BAR_MIN_TOTAL_COUNT,
+  }));
+  // n > 10 first (by WI); n ≤ 10 at the end (by WI), marked insufficient.
+  const sufficient = bars.filter((b) => !b.insufficientData).sort(byWi);
+  const insufficient = bars.filter((b) => b.insufficientData).sort(byWi);
+  return [...sufficient, ...insufficient];
+}
+
+type WellbeingTableTotals = {
+  wellbeingIndex: number | null;
+  brew: number | null;
+  brewCount: number | null;
+  starRating: number | null;
+  starRatingCount: number | null;
+  gratitude: number | null;
+  gratitudeCount: number | null;
+  mm: number | null;
+  mmCount: number | null;
+  totalCount: number | null;
+  helpful: number | null;
+  notHelpful: number | null;
+  effectiveness: number | null;
+};
+
+function computeWellbeingTableTotals(rows: WellbeingMonthRow[]): WellbeingTableTotals | null {
+  if (!rows.length) return null;
+  let wellbeingWeighted = 0;
+  let wellbeingWeight = 0;
+  let brewWeighted = 0;
+  let brewWeight = 0;
+  let starRatingWeighted = 0;
+  let starRatingWeight = 0;
+  let gratitudeWeighted = 0;
+  let gratitudeWeight = 0;
+  let mmWeighted = 0;
+  let mmWeight = 0;
+  let brewCount = 0;
+  let starRatingCount = 0;
+  let gratitudeCount = 0;
+  let mmCount = 0;
+  let totalCount = 0;
+  let helpful = 0;
+  let notHelpful = 0;
+  for (const row of rows) {
+    const rowBrewCount = row.brewCount || 0;
+    const rowGratitudeCount = row.gratitudeCount || 0;
+    const rowMmCount = row.mmCount || 0;
+    if (row.brew != null && rowBrewCount > 0) {
+      wellbeingWeighted += row.brew * rowBrewCount;
+      wellbeingWeight += rowBrewCount;
+      brewWeighted += row.brew * rowBrewCount;
+      brewWeight += rowBrewCount;
+    }
+    if (row.gratitude != null && rowGratitudeCount > 0) {
+      wellbeingWeighted += row.gratitude * rowGratitudeCount;
+      wellbeingWeight += rowGratitudeCount;
+      gratitudeWeighted += row.gratitude * rowGratitudeCount;
+      gratitudeWeight += rowGratitudeCount;
+    }
+    if (row.mm != null && rowMmCount > 0) {
+      wellbeingWeighted += row.mm * rowMmCount;
+      wellbeingWeight += rowMmCount;
+      mmWeighted += row.mm * rowMmCount;
+      mmWeight += rowMmCount;
+    }
+    if (row.starRating != null && (row.starRatingCount || 0) > 0) {
+      starRatingWeighted += row.starRating * (row.starRatingCount || 0);
+      starRatingWeight += row.starRatingCount || 0;
+    }
+    brewCount += rowBrewCount;
+    starRatingCount += row.starRatingCount || 0;
+    gratitudeCount += rowGratitudeCount;
+    mmCount += rowMmCount;
+    totalCount += row.totalCount || 0;
+    helpful += row.helpful || 0;
+    notHelpful += row.notHelpful || 0;
+  }
+  const feedbackTotal = helpful + notHelpful;
+  return {
+    wellbeingIndex:
+      wellbeingWeight > 0 ? Number((wellbeingWeighted / wellbeingWeight).toFixed(1)) : null,
+    brew: brewWeight > 0 ? Number((brewWeighted / brewWeight).toFixed(1)) : null,
+    brewCount: brewCount || null,
+    starRating:
+      starRatingWeight > 0 ? Number((starRatingWeighted / starRatingWeight).toFixed(1)) : null,
+    starRatingCount: starRatingCount || null,
+    gratitude:
+      gratitudeWeight > 0 ? Number((gratitudeWeighted / gratitudeWeight).toFixed(1)) : null,
+    gratitudeCount: gratitudeCount || null,
+    mm: mmWeight > 0 ? Number((mmWeighted / mmWeight).toFixed(1)) : null,
+    mmCount: mmCount || null,
+    totalCount: totalCount || null,
+    helpful: helpful || null,
+    notHelpful: notHelpful || null,
+    effectiveness: feedbackTotal > 0 ? Number(((helpful / feedbackTotal) * 100).toFixed(1)) : null,
+  };
+}
+
+/** Collapse month rows into one summed row per unique attribute (department or location). */
+function sumWellbeingRowsByAttribute(
+  rows: WellbeingMonthRow[],
+  keyField: "department" | "officeLocation",
+): WellbeingMonthRow[] {
+  const groups = new Map<string, WellbeingMonthRow[]>();
+  for (const row of rows) {
+    const attr = String(row[keyField] ?? "").trim() || "Unassigned";
+    const key = `${row.tId}::${attr}`;
+    const list = groups.get(key) || [];
+    list.push(row);
+    groups.set(key, list);
+  }
+  const out: WellbeingMonthRow[] = [];
+  for (const [, group] of groups) {
+    const first = group[0];
+    const totals = computeWellbeingTableTotals(group);
+    const attr = String(first[keyField] ?? "").trim() || "Unassigned";
+    out.push({
+      id: `${first.tId}-${attr}-sum`,
+      orgName: first.orgName,
+      tId: first.tId,
+      department: keyField === "department" ? attr : null,
+      officeLocation: keyField === "officeLocation" ? attr : null,
+      month: 0,
+      year: first.year,
+      wellbeingIndex: totals?.wellbeingIndex ?? null,
+      brew: totals?.brew ?? null,
+      brewCount: totals?.brewCount ?? null,
+      starRating: totals?.starRating ?? null,
+      starRatingCount: totals?.starRatingCount ?? null,
+      stressBustersStartCount:
+        group.reduce((s, r) => s + (r.stressBustersStartCount || 0), 0) || null,
+      gratitude: totals?.gratitude ?? null,
+      gratitudeCount: totals?.gratitudeCount ?? null,
+      mm: totals?.mm ?? null,
+      mmCount: totals?.mmCount ?? null,
+      totalCount: totals?.totalCount ?? null,
+      helpful: totals?.helpful ?? null,
+      notHelpful: totals?.notHelpful ?? null,
+      effectiveness: totals?.effectiveness ?? null,
+      userCount: null,
+      usersWithData: null,
+    });
+  }
+  return out.sort(
+    (a, b) =>
+      a.orgName.localeCompare(b.orgName) ||
+      String(a[keyField] || "").localeCompare(String(b[keyField] || "")),
+  );
 }
 
 interface WellbeingAnalyticsResponse {
@@ -618,6 +773,10 @@ export default function WellbeingAnalyticsPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [rows, setRows] = useState<WellbeingMonthRow[]>([]);
+  const [departmentRows, setDepartmentRows] = useState<WellbeingMonthRow[]>([]);
+  const [locationRows, setLocationRows] = useState<WellbeingMonthRow[]>([]);
+  const [departmentTableSearch, setDepartmentTableSearch] = useState("");
+  const [locationTableSearch, setLocationTableSearch] = useState("");
   const [driverRows, setDriverRows] = useState<DriverMonthRow[]>([]);
   const [categoryRows, setCategoryRows] = useState<CategoryMonthRow[]>([]);
   const [featureUsageRows, setFeatureUsageRows] = useState<FeatureUsageRow[]>([]);
@@ -761,6 +920,8 @@ export default function WellbeingAnalyticsPage() {
     setOfficeLocationOptions([]);
     setOrganisationOptions([]);
     setRows([]);
+    setDepartmentRows([]);
+    setLocationRows([]);
     setDriverRows([]);
     setCategoryRows([]);
     setFeatureUsageRows([]);
@@ -788,10 +949,11 @@ export default function WellbeingAnalyticsPage() {
   const mapRecords = useCallback(
     (records: WellbeingAnalyticsRecord[]): WellbeingMonthRow[] =>
       records.map((record) => ({
-        id: `${record.tId}-${record.department || "org"}-${record.year}-${record.month}`,
+        id: `${record.tId}-${record.department || record.officeLocation || "org"}-${record.year}-${record.month}`,
         orgName: orgNameByTid.get(record.tId) || record.tId,
         tId: record.tId,
         department: record.department,
+        officeLocation: record.officeLocation ?? null,
         month: record.month,
         year: record.year,
         wellbeingIndex: record.wellbeingIndex,
@@ -799,6 +961,7 @@ export default function WellbeingAnalyticsPage() {
         brewCount: record.brewCount,
         starRating: record.starRating ?? null,
         starRatingCount: record.starRatingCount ?? null,
+        stressBustersStartCount: record.stressBustersStartCount ?? null,
         gratitude: record.gratitude,
         gratitudeCount: record.gratitudeCount,
         mm: record.mm,
@@ -917,6 +1080,46 @@ export default function WellbeingAnalyticsPage() {
     return rows.filter((row) => row.year === yearNum && selected.has(row.month));
   }, [rows, months, year]);
 
+  /** Department table — one summed row per unique department across selected months. */
+  const departmentTableRowsAll = useMemo(() => {
+    const selected = new Set(months.map(Number));
+    const yearNum = Number(year) || currentYear;
+    const periodRows = departmentRows.filter(
+      (row) => row.year === yearNum && selected.has(row.month),
+    );
+    return sumWellbeingRowsByAttribute(periodRows, "department");
+  }, [departmentRows, months, year]);
+
+  const departmentTableRows = useMemo(() => {
+    const q = departmentTableSearch.trim().toLowerCase();
+    if (!q) return departmentTableRowsAll;
+    return departmentTableRowsAll.filter((row) =>
+      String(row.department || "Unassigned")
+        .toLowerCase()
+        .includes(q),
+    );
+  }, [departmentTableRowsAll, departmentTableSearch]);
+
+  /** Location table — one summed row per unique location across selected months. */
+  const locationTableRowsAll = useMemo(() => {
+    const selected = new Set(months.map(Number));
+    const yearNum = Number(year) || currentYear;
+    const periodRows = locationRows.filter(
+      (row) => row.year === yearNum && selected.has(row.month),
+    );
+    return sumWellbeingRowsByAttribute(periodRows, "officeLocation");
+  }, [locationRows, months, year]);
+
+  const locationTableRows = useMemo(() => {
+    const q = locationTableSearch.trim().toLowerCase();
+    if (!q) return locationTableRowsAll;
+    return locationTableRowsAll.filter((row) =>
+      String(row.officeLocation || "Unassigned")
+        .toLowerCase()
+        .includes(q),
+    );
+  }, [locationTableRowsAll, locationTableSearch]);
+
   /** Feature usage table shows only selected months; dashboard keeps 6-month lookback. */
   const featureUsageTableRows = useMemo(() => {
     const selected = new Set(months.map(Number));
@@ -924,81 +1127,17 @@ export default function WellbeingAnalyticsPage() {
     return featureUsageRows.filter((row) => row.year === yearNum && selected.has(row.month));
   }, [featureUsageRows, months, year]);
 
-  const wellbeingTableTotals = useMemo(() => {
-    if (!tableRows.length) return null;
-    let wellbeingWeighted = 0;
-    let wellbeingWeight = 0;
-    let brewWeighted = 0;
-    let brewWeight = 0;
-    let starRatingWeighted = 0;
-    let starRatingWeight = 0;
-    let gratitudeWeighted = 0;
-    let gratitudeWeight = 0;
-    let mmWeighted = 0;
-    let mmWeight = 0;
-    let brewCount = 0;
-    let starRatingCount = 0;
-    let gratitudeCount = 0;
-    let mmCount = 0;
-    let totalCount = 0;
-    let helpful = 0;
-    let notHelpful = 0;
-    for (const row of tableRows) {
-      const rowBrewCount = row.brewCount || 0;
-      const rowGratitudeCount = row.gratitudeCount || 0;
-      const rowMmCount = row.mmCount || 0;
-      // Rebuild WI from metric averages × counts so totals stay count-weighted across months.
-      if (row.brew != null && rowBrewCount > 0) {
-        wellbeingWeighted += row.brew * rowBrewCount;
-        wellbeingWeight += rowBrewCount;
-        brewWeighted += row.brew * rowBrewCount;
-        brewWeight += rowBrewCount;
-      }
-      if (row.gratitude != null && rowGratitudeCount > 0) {
-        wellbeingWeighted += row.gratitude * rowGratitudeCount;
-        wellbeingWeight += rowGratitudeCount;
-        gratitudeWeighted += row.gratitude * rowGratitudeCount;
-        gratitudeWeight += rowGratitudeCount;
-      }
-      if (row.mm != null && rowMmCount > 0) {
-        wellbeingWeighted += row.mm * rowMmCount;
-        wellbeingWeight += rowMmCount;
-        mmWeighted += row.mm * rowMmCount;
-        mmWeight += rowMmCount;
-      }
-      if (row.starRating != null && (row.starRatingCount || 0) > 0) {
-        starRatingWeighted += row.starRating * (row.starRatingCount || 0);
-        starRatingWeight += row.starRatingCount || 0;
-      }
-      brewCount += rowBrewCount;
-      starRatingCount += row.starRatingCount || 0;
-      gratitudeCount += rowGratitudeCount;
-      mmCount += rowMmCount;
-      totalCount += row.totalCount || 0;
-      helpful += row.helpful || 0;
-      notHelpful += row.notHelpful || 0;
-    }
-    const feedbackTotal = helpful + notHelpful;
-    return {
-      wellbeingIndex:
-        wellbeingWeight > 0 ? Number((wellbeingWeighted / wellbeingWeight).toFixed(1)) : null,
-      brew: brewWeight > 0 ? Number((brewWeighted / brewWeight).toFixed(1)) : null,
-      brewCount: brewCount || null,
-      starRating:
-        starRatingWeight > 0 ? Number((starRatingWeighted / starRatingWeight).toFixed(1)) : null,
-      starRatingCount: starRatingCount || null,
-      gratitude:
-        gratitudeWeight > 0 ? Number((gratitudeWeighted / gratitudeWeight).toFixed(1)) : null,
-      gratitudeCount: gratitudeCount || null,
-      mm: mmWeight > 0 ? Number((mmWeighted / mmWeight).toFixed(1)) : null,
-      mmCount: mmCount || null,
-      totalCount: totalCount || null,
-      helpful: helpful || null,
-      notHelpful: notHelpful || null,
-      effectiveness:
-        feedbackTotal > 0 ? Number(((helpful / feedbackTotal) * 100).toFixed(1)) : null,
-    };
-  }, [tableRows]);
+  const wellbeingTableTotals = useMemo(() => computeWellbeingTableTotals(tableRows), [tableRows]);
+
+  const departmentTableTotals = useMemo(
+    () => computeWellbeingTableTotals(departmentTableRows),
+    [departmentTableRows],
+  );
+
+  const locationTableTotals = useMemo(
+    () => computeWellbeingTableTotals(locationTableRows),
+    [locationTableRows],
+  );
 
   const driverTableTotals = useMemo(() => {
     if (!driverRows.length) return null;
@@ -1267,6 +1406,8 @@ export default function WellbeingAnalyticsPage() {
     const requestId = ++requestRef.current;
     setLoading(true);
     setRows([]);
+    setDepartmentRows([]);
+    setLocationRows([]);
     setDriverRows([]);
     setCategoryRows([]);
     setFeatureUsageRows([]);
@@ -1478,6 +1619,8 @@ export default function WellbeingAnalyticsPage() {
 
         if (requestId !== requestRef.current) return;
         setRows(mapRecords(allRecords));
+        setDepartmentRows(mapRecords(allDepartmentRecords));
+        setLocationRows(mapRecords(allLocationRecords));
         setDepartmentWiBars(aggregateWiBreakdownBars(allDepartmentRecords, "department"));
         setLocationWiBars(aggregateWiBreakdownBars(allLocationRecords, "officeLocation"));
         setDriverRows(mapDriverRecords(allDriverRecords));
@@ -1632,6 +1775,8 @@ export default function WellbeingAnalyticsPage() {
         allFeatureUsageRecords.length === 0
       ) {
         setRows([]);
+        setDepartmentRows([]);
+        setLocationRows([]);
         setDriverRows([]);
         setCategoryRows([]);
         setFeatureUsageRows([]);
@@ -1805,6 +1950,8 @@ export default function WellbeingAnalyticsPage() {
             chatMonthlyRows={chatMonthlyRows}
             departmentWiBars={departmentWiBars}
             locationWiBars={locationWiBars}
+            selectedDepartments={departments}
+            selectedLocations={officeLocations}
           />
         )}
 
@@ -2075,6 +2222,394 @@ export default function WellbeingAnalyticsPage() {
                           </tr>
                         ))}
                       </>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </CardContent>
+          </Card>
+        )}
+
+        {hasLoaded && (
+          <Card>
+            <CardHeader>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <CardTitle>Department metrics (summed across selected months)</CardTitle>
+                <Input
+                  type="search"
+                  value={departmentTableSearch}
+                  onChange={(e) => setDepartmentTableSearch(e.target.value)}
+                  placeholder="Search department name..."
+                  className="!w-64 !py-1.5 !text-sm"
+                />
+              </div>
+            </CardHeader>
+            <CardContent>
+              <div className="overflow-x-auto max-h-[32rem]">
+                <table className="min-w-full divide-y divide-gray-200 text-sm">
+                  <thead className="sticky top-0 z-10 bg-gray-50">
+                    <tr>
+                      <th className="whitespace-nowrap px-3 py-2 text-left text-xs font-semibold text-gray-700">
+                        Organization
+                      </th>
+                      <th className="whitespace-nowrap px-3 py-2 text-left text-xs font-semibold text-gray-700">
+                        tId
+                      </th>
+                      <th className="whitespace-nowrap px-3 py-2 text-left text-xs font-semibold text-gray-700">
+                        Department
+                      </th>
+                      <th className="whitespace-nowrap px-3 py-2 text-left text-xs font-semibold text-gray-700">
+                        Month
+                      </th>
+                      <th className="whitespace-nowrap px-3 py-2 text-left text-xs font-semibold text-gray-700">
+                        <HeaderWithInfo label="Wellbeing Index" infoKey="wellbeingIndex" />
+                      </th>
+                      <th className="whitespace-nowrap px-3 py-2 text-left text-xs font-semibold text-gray-700">
+                        Brew
+                      </th>
+                      <th className="whitespace-nowrap px-3 py-2 text-left text-xs font-semibold text-gray-700">
+                        Brew Count
+                      </th>
+                      <th className="whitespace-nowrap px-3 py-2 text-left text-xs font-semibold text-gray-700">
+                        Gratitude
+                      </th>
+                      <th className="whitespace-nowrap px-3 py-2 text-left text-xs font-semibold text-gray-700">
+                        Gratitude Count
+                      </th>
+                      <th className="whitespace-nowrap px-3 py-2 text-left text-xs font-semibold text-gray-700">
+                        <HeaderWithInfo label="Mindful Minute value" infoKey="mm" />
+                      </th>
+                      <th className="whitespace-nowrap px-3 py-2 text-left text-xs font-semibold text-gray-700">
+                        MM Count
+                      </th>
+                      <th className="whitespace-nowrap px-3 py-2 text-left text-xs font-semibold text-gray-700">
+                        Total Count
+                      </th>
+                      <th className="whitespace-nowrap px-3 py-2 text-left text-xs font-semibold text-gray-700">
+                        Helpful
+                      </th>
+                      <th className="whitespace-nowrap px-3 py-2 text-left text-xs font-semibold text-gray-700">
+                        Not Helpful
+                      </th>
+                      <th className="whitespace-nowrap px-3 py-2 text-left text-xs font-semibold text-gray-700">
+                        <HeaderWithInfo label="Effectiveness %" infoKey="effectiveness" />
+                      </th>
+                      <th className="whitespace-nowrap px-3 py-2 text-left text-xs font-semibold text-gray-700">
+                        <HeaderWithInfo label="Star Rating Avg" infoKey="starRating" />
+                      </th>
+                      <th className="whitespace-nowrap px-3 py-2 text-left text-xs font-semibold text-gray-700">
+                        <HeaderWithInfo label="Star Rating Count" infoKey="starRatingCount" />
+                      </th>
+                    </tr>
+                    {departmentTableTotals && departmentTableRows.length > 0 && (
+                      <tr className="border-y-2 border-[#1f00a3]/40 bg-[#1f00a3]/12">
+                        <th className="whitespace-nowrap px-3 py-2.5 text-left text-sm font-bold text-[#1f00a3]">
+                          Total
+                        </th>
+                        <th className="whitespace-nowrap px-3 py-2.5 text-left text-sm font-bold text-[#1f00a3]">
+                          —
+                        </th>
+                        <th className="whitespace-nowrap px-3 py-2.5 text-left text-sm font-bold text-[#1f00a3]">
+                          —
+                        </th>
+                        <th className="whitespace-nowrap px-3 py-2.5 text-left text-sm font-bold text-[#1f00a3]">
+                          —
+                        </th>
+                        <th className="whitespace-nowrap px-3 py-2.5 text-left text-sm font-bold text-[#1f00a3]">
+                          {formatMetric(departmentTableTotals.wellbeingIndex)}
+                        </th>
+                        <th className="whitespace-nowrap px-3 py-2.5 text-left text-sm font-bold text-[#1f00a3]">
+                          {formatMetric(departmentTableTotals.brew)}
+                        </th>
+                        <th className="whitespace-nowrap px-3 py-2.5 text-left text-sm font-bold text-[#1f00a3]">
+                          {formatCount(departmentTableTotals.brewCount)}
+                        </th>
+                        <th className="whitespace-nowrap px-3 py-2.5 text-left text-sm font-bold text-[#1f00a3]">
+                          {formatMetric(departmentTableTotals.gratitude)}
+                        </th>
+                        <th className="whitespace-nowrap px-3 py-2.5 text-left text-sm font-bold text-[#1f00a3]">
+                          {formatCount(departmentTableTotals.gratitudeCount)}
+                        </th>
+                        <th className="whitespace-nowrap px-3 py-2.5 text-left text-sm font-bold text-[#1f00a3]">
+                          {formatMetric(departmentTableTotals.mm)}
+                        </th>
+                        <th className="whitespace-nowrap px-3 py-2.5 text-left text-sm font-bold text-[#1f00a3]">
+                          {formatCount(departmentTableTotals.mmCount)}
+                        </th>
+                        <th className="whitespace-nowrap px-3 py-2.5 text-left text-sm font-bold text-[#1f00a3]">
+                          {formatCount(departmentTableTotals.totalCount)}
+                        </th>
+                        <th className="whitespace-nowrap px-3 py-2.5 text-left text-sm font-bold text-[#1f00a3]">
+                          {formatCount(departmentTableTotals.helpful)}
+                        </th>
+                        <th className="whitespace-nowrap px-3 py-2.5 text-left text-sm font-bold text-[#1f00a3]">
+                          {formatCount(departmentTableTotals.notHelpful)}
+                        </th>
+                        <th className="whitespace-nowrap px-3 py-2.5 text-left text-sm font-bold text-[#1f00a3]">
+                          {formatPercent(departmentTableTotals.effectiveness)}
+                        </th>
+                        <th className="whitespace-nowrap px-3 py-2.5 text-left text-sm font-bold text-[#1f00a3]">
+                          {formatMetric(departmentTableTotals.starRating)}
+                        </th>
+                        <th className="whitespace-nowrap px-3 py-2.5 text-left text-sm font-bold text-[#1f00a3]">
+                          {formatCount(departmentTableTotals.starRatingCount)}
+                        </th>
+                      </tr>
+                    )}
+                  </thead>
+                  <tbody className="bg-white divide-y divide-gray-100">
+                    {departmentTableRows.length === 0 ? (
+                      <tr>
+                        <td colSpan={17} className="px-3 py-8 text-center text-gray-500">
+                          No department rows for this selection
+                        </td>
+                      </tr>
+                    ) : (
+                      departmentTableRows.map((row, index) => (
+                        <tr key={row.id} className={index % 2 === 0 ? "bg-white" : "bg-gray-50/80"}>
+                          <td className="whitespace-nowrap px-3 py-2 text-gray-900">
+                            {row.orgName}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2 text-gray-700">{row.tId}</td>
+                          <td className="whitespace-nowrap px-3 py-2 text-gray-900">
+                            {row.department?.trim() || "Unassigned"}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2 text-gray-900">—</td>
+                          <td className="whitespace-nowrap px-3 py-2 text-gray-900">
+                            {formatMetric(row.wellbeingIndex)}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2 text-gray-900">
+                            {formatMetric(row.brew)}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2 text-gray-900">
+                            {formatCount(row.brewCount)}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2 text-gray-900">
+                            {formatMetric(row.gratitude)}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2 text-gray-900">
+                            {formatCount(row.gratitudeCount)}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2 text-gray-900">
+                            {formatMetric(row.mm)}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2 text-gray-900">
+                            {formatCount(row.mmCount)}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2 text-gray-900">
+                            {formatCount(row.totalCount)}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2 text-gray-900">
+                            {formatCount(row.helpful)}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2 text-gray-900">
+                            {formatCount(row.notHelpful)}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2 text-gray-900">
+                            {formatPercent(row.effectiveness)}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2 text-gray-900">
+                            {formatMetric(row.starRating)}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2 text-gray-900">
+                            {formatCount(row.starRatingCount)}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </CardContent>
+          </Card>
+        )}
+
+        {hasLoaded && (
+          <Card>
+            <CardHeader>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <CardTitle>Location metrics (summed across selected months)</CardTitle>
+                <Input
+                  type="search"
+                  value={locationTableSearch}
+                  onChange={(e) => setLocationTableSearch(e.target.value)}
+                  placeholder="Search location name..."
+                  className="!w-64 !py-1.5 !text-sm"
+                />
+              </div>
+            </CardHeader>
+            <CardContent>
+              <div className="overflow-x-auto max-h-[32rem]">
+                <table className="min-w-full divide-y divide-gray-200 text-sm">
+                  <thead className="sticky top-0 z-10 bg-gray-50">
+                    <tr>
+                      <th className="whitespace-nowrap px-3 py-2 text-left text-xs font-semibold text-gray-700">
+                        Organization
+                      </th>
+                      <th className="whitespace-nowrap px-3 py-2 text-left text-xs font-semibold text-gray-700">
+                        tId
+                      </th>
+                      <th className="whitespace-nowrap px-3 py-2 text-left text-xs font-semibold text-gray-700">
+                        Location
+                      </th>
+                      <th className="whitespace-nowrap px-3 py-2 text-left text-xs font-semibold text-gray-700">
+                        Month
+                      </th>
+                      <th className="whitespace-nowrap px-3 py-2 text-left text-xs font-semibold text-gray-700">
+                        <HeaderWithInfo label="Wellbeing Index" infoKey="wellbeingIndex" />
+                      </th>
+                      <th className="whitespace-nowrap px-3 py-2 text-left text-xs font-semibold text-gray-700">
+                        Brew
+                      </th>
+                      <th className="whitespace-nowrap px-3 py-2 text-left text-xs font-semibold text-gray-700">
+                        Brew Count
+                      </th>
+                      <th className="whitespace-nowrap px-3 py-2 text-left text-xs font-semibold text-gray-700">
+                        Gratitude
+                      </th>
+                      <th className="whitespace-nowrap px-3 py-2 text-left text-xs font-semibold text-gray-700">
+                        Gratitude Count
+                      </th>
+                      <th className="whitespace-nowrap px-3 py-2 text-left text-xs font-semibold text-gray-700">
+                        <HeaderWithInfo label="Mindful Minute value" infoKey="mm" />
+                      </th>
+                      <th className="whitespace-nowrap px-3 py-2 text-left text-xs font-semibold text-gray-700">
+                        MM Count
+                      </th>
+                      <th className="whitespace-nowrap px-3 py-2 text-left text-xs font-semibold text-gray-700">
+                        Total Count
+                      </th>
+                      <th className="whitespace-nowrap px-3 py-2 text-left text-xs font-semibold text-gray-700">
+                        Helpful
+                      </th>
+                      <th className="whitespace-nowrap px-3 py-2 text-left text-xs font-semibold text-gray-700">
+                        Not Helpful
+                      </th>
+                      <th className="whitespace-nowrap px-3 py-2 text-left text-xs font-semibold text-gray-700">
+                        <HeaderWithInfo label="Effectiveness %" infoKey="effectiveness" />
+                      </th>
+                      <th className="whitespace-nowrap px-3 py-2 text-left text-xs font-semibold text-gray-700">
+                        <HeaderWithInfo label="Star Rating Avg" infoKey="starRating" />
+                      </th>
+                      <th className="whitespace-nowrap px-3 py-2 text-left text-xs font-semibold text-gray-700">
+                        <HeaderWithInfo label="Star Rating Count" infoKey="starRatingCount" />
+                      </th>
+                    </tr>
+                    {locationTableTotals && locationTableRows.length > 0 && (
+                      <tr className="border-y-2 border-[#1f00a3]/40 bg-[#1f00a3]/12">
+                        <th className="whitespace-nowrap px-3 py-2.5 text-left text-sm font-bold text-[#1f00a3]">
+                          Total
+                        </th>
+                        <th className="whitespace-nowrap px-3 py-2.5 text-left text-sm font-bold text-[#1f00a3]">
+                          —
+                        </th>
+                        <th className="whitespace-nowrap px-3 py-2.5 text-left text-sm font-bold text-[#1f00a3]">
+                          —
+                        </th>
+                        <th className="whitespace-nowrap px-3 py-2.5 text-left text-sm font-bold text-[#1f00a3]">
+                          —
+                        </th>
+                        <th className="whitespace-nowrap px-3 py-2.5 text-left text-sm font-bold text-[#1f00a3]">
+                          {formatMetric(locationTableTotals.wellbeingIndex)}
+                        </th>
+                        <th className="whitespace-nowrap px-3 py-2.5 text-left text-sm font-bold text-[#1f00a3]">
+                          {formatMetric(locationTableTotals.brew)}
+                        </th>
+                        <th className="whitespace-nowrap px-3 py-2.5 text-left text-sm font-bold text-[#1f00a3]">
+                          {formatCount(locationTableTotals.brewCount)}
+                        </th>
+                        <th className="whitespace-nowrap px-3 py-2.5 text-left text-sm font-bold text-[#1f00a3]">
+                          {formatMetric(locationTableTotals.gratitude)}
+                        </th>
+                        <th className="whitespace-nowrap px-3 py-2.5 text-left text-sm font-bold text-[#1f00a3]">
+                          {formatCount(locationTableTotals.gratitudeCount)}
+                        </th>
+                        <th className="whitespace-nowrap px-3 py-2.5 text-left text-sm font-bold text-[#1f00a3]">
+                          {formatMetric(locationTableTotals.mm)}
+                        </th>
+                        <th className="whitespace-nowrap px-3 py-2.5 text-left text-sm font-bold text-[#1f00a3]">
+                          {formatCount(locationTableTotals.mmCount)}
+                        </th>
+                        <th className="whitespace-nowrap px-3 py-2.5 text-left text-sm font-bold text-[#1f00a3]">
+                          {formatCount(locationTableTotals.totalCount)}
+                        </th>
+                        <th className="whitespace-nowrap px-3 py-2.5 text-left text-sm font-bold text-[#1f00a3]">
+                          {formatCount(locationTableTotals.helpful)}
+                        </th>
+                        <th className="whitespace-nowrap px-3 py-2.5 text-left text-sm font-bold text-[#1f00a3]">
+                          {formatCount(locationTableTotals.notHelpful)}
+                        </th>
+                        <th className="whitespace-nowrap px-3 py-2.5 text-left text-sm font-bold text-[#1f00a3]">
+                          {formatPercent(locationTableTotals.effectiveness)}
+                        </th>
+                        <th className="whitespace-nowrap px-3 py-2.5 text-left text-sm font-bold text-[#1f00a3]">
+                          {formatMetric(locationTableTotals.starRating)}
+                        </th>
+                        <th className="whitespace-nowrap px-3 py-2.5 text-left text-sm font-bold text-[#1f00a3]">
+                          {formatCount(locationTableTotals.starRatingCount)}
+                        </th>
+                      </tr>
+                    )}
+                  </thead>
+                  <tbody className="bg-white divide-y divide-gray-100">
+                    {locationTableRows.length === 0 ? (
+                      <tr>
+                        <td colSpan={17} className="px-3 py-8 text-center text-gray-500">
+                          No location rows for this selection
+                        </td>
+                      </tr>
+                    ) : (
+                      locationTableRows.map((row, index) => (
+                        <tr key={row.id} className={index % 2 === 0 ? "bg-white" : "bg-gray-50/80"}>
+                          <td className="whitespace-nowrap px-3 py-2 text-gray-900">
+                            {row.orgName}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2 text-gray-700">{row.tId}</td>
+                          <td className="whitespace-nowrap px-3 py-2 text-gray-900">
+                            {row.officeLocation?.trim() || "Unassigned"}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2 text-gray-900">—</td>
+                          <td className="whitespace-nowrap px-3 py-2 text-gray-900">
+                            {formatMetric(row.wellbeingIndex)}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2 text-gray-900">
+                            {formatMetric(row.brew)}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2 text-gray-900">
+                            {formatCount(row.brewCount)}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2 text-gray-900">
+                            {formatMetric(row.gratitude)}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2 text-gray-900">
+                            {formatCount(row.gratitudeCount)}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2 text-gray-900">
+                            {formatMetric(row.mm)}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2 text-gray-900">
+                            {formatCount(row.mmCount)}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2 text-gray-900">
+                            {formatCount(row.totalCount)}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2 text-gray-900">
+                            {formatCount(row.helpful)}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2 text-gray-900">
+                            {formatCount(row.notHelpful)}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2 text-gray-900">
+                            {formatPercent(row.effectiveness)}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2 text-gray-900">
+                            {formatMetric(row.starRating)}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2 text-gray-900">
+                            {formatCount(row.starRatingCount)}
+                          </td>
+                        </tr>
+                      ))
                     )}
                   </tbody>
                 </table>
