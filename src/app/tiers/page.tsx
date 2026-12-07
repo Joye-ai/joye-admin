@@ -337,8 +337,27 @@ function TiersPageContent() {
       if (data.timeZone) setTimeZone(data.timeZone);
       const exactScope = nextUser ? "user" : nextTenant ? "tenant" : "platform";
       const { plan, addons } = grantsForFilter(data, nextTenant, nextUser);
-      const ownPlan = plan && "scope" in plan && plan.scope === exactScope ? plan : null;
-      const ownAddons = addons.filter((row) => row.scope === exactScope);
+      const now = Date.now();
+      const openHere = data.entitlements.filter((row) => {
+        if (row.scope !== exactScope || row.status !== "active") return false;
+        if (row.endsAt && row.endsAt <= now) return false;
+        return true;
+      });
+      const latestOpen = (rows: Entitlement[]) =>
+        [...rows].sort(
+          (left, right) =>
+            Number(right.inForce) - Number(left.inForce) ||
+            (right.startsAt || 0) - (left.startsAt || 0),
+        )[0];
+      const addonHere = (row: Entitlement) =>
+        isAddonTier(data.tiers.find((tier) => tier.key === row.tierKey) || { key: row.tierKey });
+      const ownPlan =
+        latestOpen(openHere.filter((row) => !addonHere(row))) ||
+        (plan && "scope" in plan && plan.scope === exactScope ? plan : null);
+      const ownAddons = openHere.filter(addonHere);
+      if (ownAddons.length === 0) {
+        ownAddons.push(...addons.filter((row) => row.scope === exactScope));
+      }
       if (ownPlan) {
         setSelectedTier(ownPlan.tierKey);
         setStartsOn(dateInput(ownPlan.startsAt, zone) || todayInput(zone));
@@ -993,6 +1012,13 @@ function TiersPageContent() {
     (overview?.entitlements || []).some(
       (row) => row.status === "active" && row.scope === exactScope && row.tierKey === key,
     );
+  const selectedAtThisLevel = (key: string) =>
+    (overview?.entitlements || []).some((row) => {
+      if (!key || row.tierKey !== key || row.scope !== exactScope || row.status !== "active")
+        return false;
+      if (row.endsAt && row.endsAt <= Date.now()) return false;
+      return true;
+    });
   const ownInForce = (overview?.entitlements || []).some(
     (row) => row.inForce && row.scope === exactScope,
   );
@@ -1061,7 +1087,7 @@ function TiersPageContent() {
 
   const addonCard = (tier: Tier) => {
     const added = tier.featureKeys.map((key) => featureByKey.get(key)).filter(Boolean) as Feature[];
-    const selectedCard = selectedAddon.includes(tier.key);
+    const selectedCard = selectedAddon.includes(tier.key) || selectedAtThisLevel(tier.key);
     const assignedGrant = applicable.addons.find(
       (row) => row.tierKey === tier.key && row.status === "active",
     );
@@ -1219,667 +1245,703 @@ function TiersPageContent() {
             </div>
             <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
               <p className="text-sm font-medium text-[#1f00a3]">{scopeLabel}</p>
-              {loading && <Loader size="sm" inline />}
             </div>
+            {(loading || busy) && (
+              <div
+                className="mt-4 flex items-center justify-center gap-3 border-t border-gray-100 pt-4"
+                role="status"
+                aria-live="polite"
+              >
+                <Loader size="sm" inline />
+                <span className="text-sm text-gray-600">
+                  {busy ? "Updating the screen…" : "Loading assignments…"}
+                </span>
+              </div>
+            )}
           </CardContent>
         </Card>
 
-        {overview && (
-          <Card>
-            <CardHeader>
-              <CardTitle>On today</CardTitle>
-            </CardHeader>
-            <CardContent>
-              {overview.resolved.blockedReason === "platform_contract_ended" && (
-                <Alert variant="warning">
-                  The platform contract has ended, so every tier is off, including Base.
-                </Alert>
-              )}
-              {overview.resolved.blockedReason === "tenant_inactive" && (
-                <Alert variant="warning">This tenant is inactive, so no tier is on.</Alert>
-              )}
-              {usingDefault && (
-                <p className="mb-3 text-sm text-gray-600">
-                  Base is on for this platform, its tenants, and its users until a tier is assigned.
-                </p>
-              )}
-              {overview.resolved.planKind === "trial" && userId && overview.policies.effective && (
-                <p className="mb-3 text-sm text-gray-600">
-                  The active trial applies to this user. Its clock is{" "}
-                  {STARTS_ON.find((item) => item.value === overview.policies.effective?.startsOn)
-                    ?.label || overview.policies.effective.startsOn}
-                  .
-                </p>
-              )}
-              {!usingDefault && higherGrant && (
-                <p className="mb-3 text-sm text-gray-600">
-                  Nothing is assigned to this {levelName}. The {higherName} grant for{" "}
-                  {tierByKey.get(higherGrant.tierKey)?.name || higherGrant.tierKey} applies.
-                </p>
-              )}
-              {!overview.resolved.blockedReason && resolvedFeatures.length === 0 && (
-                <p className="text-sm text-gray-600">Nothing is in force for this selection yet.</p>
-              )}
-              {resolvedFeatures.length > 0 && (
-                <div className="flex flex-wrap gap-2">
-                  {resolvedFeatures.map((feature) => (
-                    <span
-                      key={feature.key}
-                      className="inline-flex items-center gap-1 rounded-full border border-gray-200 bg-gray-50 px-3 py-1 text-xs text-gray-800"
-                      title={feature.route || feature.description}
-                    >
-                      {feature.name}
-                      {feature.ai && <span className="text-[#1f00a3]">AI</span>}
-                      {feature.chatOnPage && (
-                        <span className="rounded bg-[#1f00a3] px-1.5 py-0.5 text-[10px] text-white">
-                          Chat
-                        </span>
-                      )}
-                      {feature.chatAvailable && !feature.chatOnPage && (
-                        <span className="text-gray-400">Chat off</span>
-                      )}
-                    </span>
-                  ))}
-                </div>
-              )}
-              {chatPages.length > 0 && (
-                <p className="mt-3 text-sm text-gray-600">
-                  Chat is on for {chatPages.map((feature) => feature.name).join(", ")}.
-                </p>
-              )}
-            </CardContent>
-          </Card>
-        )}
-
-        <div className="flex items-center justify-between gap-3">
-          <div>
-            <h2 className="text-lg font-semibold text-gray-900">Choose a plan</h2>
-            <p className="mt-1 text-sm text-gray-600">
-              This is the main grant. Selecting a plan leaves the add-on selection as it is.
-            </p>
-          </div>
-          <div className="flex items-center gap-4">
-            <label className="flex items-center gap-2 text-sm text-gray-600">
-              <input
-                type="checkbox"
-                checked={showRetired}
-                onChange={(event) => setShowRetired(event.target.checked)}
-              />
-              Show retired
-            </label>
-            <Link
-              href={ROUTES.TIER_MANAGE}
-              className="inline-flex items-center justify-center rounded-md border border-transparent bg-[#1f00a3] px-3 py-1.5 text-sm font-medium text-white hover:bg-[#1a0088]"
+        <div
+          className={`relative space-y-6 ${loading || busy ? "min-h-64" : ""}`}
+          aria-busy={loading || busy}
+        >
+          {(loading || busy) && (
+            <div
+              className="absolute inset-0 z-30 flex justify-center rounded-xl bg-white/75 pt-16"
+              role="status"
+              aria-live="polite"
             >
-              Manage tiers
-            </Link>
-          </div>
-        </div>
+              <Loader
+                size="lg"
+                text={busy ? "Updating the screen…" : "Loading assignments…"}
+                centered
+              />
+            </div>
+          )}
 
-        <div className="grid gap-4 lg:grid-cols-2 xl:grid-cols-3">
-          {planTiers.map((tier) => {
-            const included = tier.expandedTierKeys.filter((key) => key !== tier.key);
-            const added = tier.featureKeys
-              .map((key) => featureByKey.get(key))
-              .filter(Boolean) as Feature[];
-            const inherited = included.flatMap((key) => tierByKey.get(key)?.featureKeys || []);
-            const inheritedFeatures = Array.from(new Set(inherited))
-              .map((key) => featureByKey.get(key))
-              .filter(Boolean) as Feature[];
-            const chatHosts = [...added, ...inheritedFeatures].filter(
-              (feature) => feature.active && feature.chatAvailable,
-            );
-            const hasChat =
-              tier.expandedTierKeys.some((key) =>
-                tierByKey.get(key)?.featureKeys.includes("chat"),
-              ) || tier.featureKeys.includes("chat");
-            const selectedCard = selectedTier === tier.key;
-            const inForce = inForceKeys.has(tier.key);
-            return (
-              <button
-                key={tier.key}
-                type="button"
-                onClick={() => setSelectedTier(tier.key)}
-                className={`flex h-full flex-col rounded-xl border bg-white p-5 text-left shadow-sm transition ${
-                  selectedCard
-                    ? "border-[#1f00a3] ring-2 ring-[#1f00a3]"
-                    : "border-gray-200 hover:border-[#1f00a3]/40"
-                } ${tier.active ? "" : "opacity-60"}`}
-              >
-                <div className="flex items-start justify-between gap-3">
-                  <div>
-                    <p className="text-lg font-semibold text-gray-900">{tier.name}</p>
-                    <p className="mt-1 text-sm text-gray-600">{tier.description}</p>
-                  </div>
-                  <div className="flex shrink-0 flex-col items-end gap-1">
-                    {tier.key === "base" && (
-                      <span className="rounded-full bg-[#1f00a3] px-2 py-1 text-[10px] font-semibold uppercase tracking-wide text-white">
-                        Default
-                      </span>
-                    )}
-                    {inForce && tier.key !== "base" && (
-                      <span className="rounded-full bg-green-100 px-2 py-1 text-[10px] font-semibold uppercase tracking-wide text-green-800">
-                        In force
-                      </span>
-                    )}
-                  </div>
-                </div>
-                {included.length > 0 && (
-                  <p className="mt-3 text-xs font-medium uppercase tracking-wide text-gray-500">
-                    Contains {included.map((key) => tierByKey.get(key)?.name || key).join(", ")}
+          {overview && (
+            <Card>
+              <CardHeader>
+                <CardTitle>On today</CardTitle>
+              </CardHeader>
+              <CardContent>
+                {overview.resolved.blockedReason === "platform_contract_ended" && (
+                  <Alert variant="warning">
+                    The platform contract has ended, so every tier is off, including Base.
+                  </Alert>
+                )}
+                {overview.resolved.blockedReason === "tenant_inactive" && (
+                  <Alert variant="warning">This tenant is inactive, so no tier is on.</Alert>
+                )}
+                {usingDefault && (
+                  <p className="mb-3 text-sm text-gray-600">
+                    Base is on for this platform, its tenants, and its users until a tier is
+                    assigned.
                   </p>
                 )}
-                <ul className="mt-3 space-y-1.5">
-                  {added.map((feature) => (
-                    <li
-                      key={feature.key}
-                      className={`flex items-start gap-2 text-sm ${feature.active ? "text-gray-800" : "text-gray-400"}`}
-                    >
+                {overview.resolved.planKind === "trial" &&
+                  userId &&
+                  overview.policies.effective && (
+                    <p className="mb-3 text-sm text-gray-600">
+                      The active trial applies to this user. Its clock is{" "}
+                      {STARTS_ON.find(
+                        (item) => item.value === overview.policies.effective?.startsOn,
+                      )?.label || overview.policies.effective.startsOn}
+                      .
+                    </p>
+                  )}
+                {!usingDefault && higherGrant && (
+                  <p className="mb-3 text-sm text-gray-600">
+                    Nothing is assigned to this {levelName}. The {higherName} grant for{" "}
+                    {tierByKey.get(higherGrant.tierKey)?.name || higherGrant.tierKey} applies.
+                  </p>
+                )}
+                {!overview.resolved.blockedReason && resolvedFeatures.length === 0 && (
+                  <p className="text-sm text-gray-600">
+                    Nothing is in force for this selection yet.
+                  </p>
+                )}
+                {resolvedFeatures.length > 0 && (
+                  <div className="flex flex-wrap gap-2">
+                    {resolvedFeatures.map((feature) => (
                       <span
-                        className={`mt-0.5 ${feature.active ? "text-[#1f00a3]" : "text-gray-300"}`}
+                        key={feature.key}
+                        className="inline-flex items-center gap-1 rounded-full border border-gray-200 bg-gray-50 px-3 py-1 text-xs text-gray-800"
+                        title={feature.route || feature.description}
                       >
-                        ✓
-                      </span>
-                      <span>
                         {feature.name}
-                        {!feature.active && (
-                          <span className="ml-2 text-xs font-medium uppercase tracking-wide">
-                            Inactive
+                        {feature.ai && <span className="text-[#1f00a3]">AI</span>}
+                        {feature.chatOnPage && (
+                          <span className="rounded bg-[#1f00a3] px-1.5 py-0.5 text-[10px] text-white">
+                            Chat
                           </span>
                         )}
-                        {feature.active && feature.chatAvailable && hasChat && (
-                          <span className="ml-2 rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium text-[#1f00a3]">
-                            Chat on page
-                          </span>
+                        {feature.chatAvailable && !feature.chatOnPage && (
+                          <span className="text-gray-400">Chat off</span>
                         )}
-                        {feature.active && feature.chatAvailable && !hasChat && (
-                          <span className="ml-2 rounded bg-gray-100 px-1.5 py-0.5 text-[10px] font-medium text-gray-500">
-                            Chat not enabled
-                          </span>
-                        )}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-                {inheritedFeatures.length > 0 && (
-                  <p className="mt-3 text-xs leading-5 text-gray-500">
-                    Also includes{" "}
-                    {inheritedFeatures.map((feature, index) => (
-                      <span key={feature.key}>
-                        {index > 0 ? ", " : ""}
-                        {feature.active ? feature.name : `${feature.name} (inactive)`}
-                        {feature.active && feature.chatAvailable && !hasChat
-                          ? " (chat not enabled)"
-                          : ""}
                       </span>
                     ))}
-                    .
+                  </div>
+                )}
+                {chatPages.length > 0 && (
+                  <p className="mt-3 text-sm text-gray-600">
+                    Chat is on for {chatPages.map((feature) => feature.name).join(", ")}.
                   </p>
                 )}
-                {chatHosts.length > 0 && (
-                  <p className="mt-3 text-xs text-gray-600">
-                    {hasChat
-                      ? `Chat opens on ${chatHosts.map((feature) => feature.name).join(", ")}.`
-                      : `Chat stays off on ${chatHosts.map((feature) => feature.name).join(", ")} until Chat is granted.`}
-                  </p>
-                )}
-              </button>
-            );
-          })}
-        </div>
+              </CardContent>
+            </Card>
+          )}
 
-        <div>
-          <h2 className="text-lg font-semibold text-gray-900">Programs</h2>
-          <p className="mt-1 text-sm text-gray-600">
-            Each row is one program. Superpower is optional and sits beside it. When Superpower is
-            on, home opens that program&apos;s questionnaire first.
-          </p>
-        </div>
-        <div className="space-y-4">
-          {programRows.map((row) =>
-            row.length > 0 ? (
-              <div
-                key={row.map((tier) => tier.key).join("-")}
-                className="grid gap-4 md:grid-cols-2"
-              >
-                {row.map((tier) => addonCard(tier))}
-              </div>
-            ) : null,
-          )}
-          {programRows.every((row) => row.length === 0) && addonTiers.length === 0 && (
-            <p className="text-sm text-gray-600">No add-ons in the catalog.</p>
-          )}
-          {programRows.every((row) => row.length === 0) && addonTiers.length > 0 && (
-            <p className="text-sm text-gray-600">No program add-ons in the catalog.</p>
-          )}
-        </div>
-        {otherAddons.length > 0 && (
-          <>
+          <div className="flex items-center justify-between gap-3">
             <div>
-              <h2 className="text-lg font-semibold text-gray-900">Other add-ons</h2>
+              <h2 className="text-lg font-semibold text-gray-900">Choose a plan</h2>
               <p className="mt-1 text-sm text-gray-600">
-                These add-ons stay as their own grants beside the plan.
+                This is the main grant. Selecting a plan leaves the add-on selection as it is.
               </p>
             </div>
-            <div className="grid gap-4 lg:grid-cols-2 xl:grid-cols-3">
-              {otherAddons.map((tier) => addonCard(tier))}
-            </div>
-          </>
-        )}
-
-        <Card>
-          <CardHeader>
-            <CardTitle>Assign</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <p className="mb-4 text-sm text-gray-600">
-              {platformKey
-                ? `Each button writes a grant for ${scopeLabel}. Assigning a tier that is already active here updates that grant's end date. A new plan replaces the other plan at this level. An add-on stays beside the plan.`
-                : "Select a platform, then a plan. An add-on can be saved beside it as a second grant."}
-            </p>
-            <div className="grid gap-4 md:grid-cols-3">
-              <Input
-                label="Starts"
-                type="date"
-                value={startsOn}
-                onChange={(event) => setStartsOn(event.target.value)}
-              />
-              <Input
-                label="Ends"
-                type="date"
-                value={endsOn}
-                onChange={(event) => setEndsOn(event.target.value)}
-                helperText={`Dates use ${timeZone}. Leave empty to keep it until cancelled. A date ends at 23:59.`}
-              />
-              <label className="space-y-1 text-sm">
-                <span className="block font-medium text-gray-700">Source</span>
-                <select
-                  className="block h-[42px] w-full rounded-md border border-gray-300 px-3 py-2"
-                  value={source}
-                  onChange={(event) => setSource(event.target.value)}
-                >
-                  {SOURCES.map((item) => (
-                    <option key={item.value} value={item.value}>
-                      {item.label}
-                    </option>
-                  ))}
-                </select>
+            <div className="flex items-center gap-4">
+              <label className="flex items-center gap-2 text-sm text-gray-600">
+                <input
+                  type="checkbox"
+                  checked={showRetired}
+                  onChange={(event) => setShowRetired(event.target.checked)}
+                />
+                Show retired
               </label>
+              <Link
+                href={ROUTES.TIER_MANAGE}
+                className="inline-flex items-center justify-center rounded-md border border-transparent bg-[#1f00a3] px-3 py-1.5 text-sm font-medium text-white hover:bg-[#1a0088]"
+              >
+                Manage tiers
+              </Link>
             </div>
-            <div className="mt-4 flex flex-wrap gap-3">
-              <Button
-                disabled={loading || !platformKey || !selectedTier}
-                loading={busy}
-                onClick={() => assign(selectedTier)}
-              >
-                {selectedPlan
-                  ? activeAtThisLevel(selectedTier)
-                    ? `Update ${selectedPlan.name} end date`
-                    : `Assign ${selectedPlan.name}`
-                  : "Assign plan"}
-              </Button>
-              <Button
-                variant="outline"
-                disabled={loading || !platformKey || selectedAddon.length === 0}
-                loading={busy}
-                onClick={assignAddons}
-              >
-                {selectedAddonTier
-                  ? activeAtThisLevel(selectedAddonTier.key)
-                    ? `Update ${selectedAddonTier.name} end date`
-                    : `Assign ${selectedAddonTier.name}`
-                  : selectedAddonTiers.length > 1
-                    ? `Save ${selectedAddonTiers.length} add-ons`
-                    : "Assign add-on"}
-              </Button>
-              <Button
-                disabled={loading || !platformKey || !selectedTier || selectedAddon.length === 0}
-                loading={busy}
-                onClick={assignPlanAndAddon}
-              >
-                {selectedPlan && selectedAddonTiers.length > 0
-                  ? `Save ${selectedPlan.name} and ${selectedAddonTiers.length === 1 ? selectedAddonTiers[0].name : `${selectedAddonTiers.length} add-ons`}`
-                  : "Save plan and add-ons"}
-              </Button>
-            </div>
-          </CardContent>
-        </Card>
+          </div>
 
-        <Card>
-          <CardHeader>
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <CardTitle>Assignments</CardTitle>
-              <div className="flex flex-wrap gap-2">
-                <Button
-                  size="sm"
-                  variant={listMode === "applies" ? "primary" : "outline"}
-                  onClick={() => setListMode("applies")}
+          <div className="grid gap-4 lg:grid-cols-2 xl:grid-cols-3">
+            {planTiers.map((tier) => {
+              const included = tier.expandedTierKeys.filter((key) => key !== tier.key);
+              const added = tier.featureKeys
+                .map((key) => featureByKey.get(key))
+                .filter(Boolean) as Feature[];
+              const inherited = included.flatMap((key) => tierByKey.get(key)?.featureKeys || []);
+              const inheritedFeatures = Array.from(new Set(inherited))
+                .map((key) => featureByKey.get(key))
+                .filter(Boolean) as Feature[];
+              const chatHosts = [...added, ...inheritedFeatures].filter(
+                (feature) => feature.active && feature.chatAvailable,
+              );
+              const hasChat =
+                tier.expandedTierKeys.some((key) =>
+                  tierByKey.get(key)?.featureKeys.includes("chat"),
+                ) || tier.featureKeys.includes("chat");
+              const selectedCard = selectedTier === tier.key || selectedAtThisLevel(tier.key);
+              const inForce = inForceKeys.has(tier.key);
+              return (
+                <button
+                  key={tier.key}
+                  type="button"
+                  onClick={() => setSelectedTier(tier.key)}
+                  className={`flex h-full flex-col rounded-xl border bg-white p-5 text-left shadow-sm transition ${
+                    selectedCard
+                      ? "border-[#1f00a3] ring-2 ring-[#1f00a3]"
+                      : "border-gray-200 hover:border-[#1f00a3]/40"
+                  } ${tier.active ? "" : "opacity-60"}`}
                 >
-                  Everything that applies
-                </Button>
-                <Button
-                  size="sm"
-                  variant={listMode === "exact" ? "primary" : "outline"}
-                  onClick={() => setListMode("exact")}
-                >
-                  This scope only
-                </Button>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={!platformKey}
-                  onClick={() =>
-                    openHistory(`${scopeLabel} history`, {
-                      ...(tId ? { tId } : {}),
-                      ...(userId ? { userId } : {}),
-                    })
-                  }
-                >
-                  History
-                </Button>
-              </div>
-            </div>
-          </CardHeader>
-          <CardContent>
-            {!platformKey && (
-              <p className="text-sm text-gray-600">Select a platform to see grants.</p>
-            )}
-            {platformKey && listMode === "applies" && higherGrant && (
-              <p className="mb-3 text-sm text-gray-600">
-                Nothing is assigned to this {levelName}. The {higherName} grant is listed because it
-                still applies.
-              </p>
-            )}
-            {platformKey && (
-              <div className="mb-3">
-                <LevelFilter value={levelFilter} onChange={setLevelFilter} />
-              </div>
-            )}
-            {platformKey && rows.length === 0 && !(usingDefault && levelFilter === "all") && (
-              <p className="text-sm text-gray-600">No grants in this view.</p>
-            )}
-            {(rows.length > 0 || (platformKey && usingDefault && levelFilter === "all")) && (
-              <div className="max-h-80 overflow-auto">
-                <table className="min-w-full divide-y divide-gray-200 text-sm">
-                  <thead className="sticky top-0 z-10 bg-white shadow-[0_1px_0_0_rgb(229,231,235)]">
-                    <tr className="text-left text-xs uppercase tracking-wide text-gray-500">
-                      <th className="px-3 py-2">Scope</th>
-                      <th className="px-3 py-2">Tier</th>
-                      <th className="px-3 py-2">From</th>
-                      <th className="px-3 py-2">Until</th>
-                      <th className="px-3 py-2">Source</th>
-                      <th className="px-3 py-2">Status</th>
-                      <th className="px-3 py-2"></th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-gray-100">
-                    {usingDefault && levelFilter === "all" && (
-                      <tr className="bg-gray-50">
-                        <td className="px-3 py-3">Everyone</td>
-                        <td className="px-3 py-3">Base</td>
-                        <td className="px-3 py-3">—</td>
-                        <td className="px-3 py-3">Until a tier is assigned</td>
-                        <td className="px-3 py-3">Default</td>
-                        <td className="px-3 py-3 text-green-700">In force</td>
-                        <td className="px-3 py-3"></td>
-                      </tr>
-                    )}
-                    {rows.map((row) => (
-                      <tr
-                        key={row.id}
-                        className={
-                          row.scope === "user"
-                            ? "bg-emerald-50"
-                            : row.scope === "tenant"
-                              ? "bg-sky-50"
-                              : "bg-violet-50"
-                        }
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <p className="text-lg font-semibold text-gray-900">{tier.name}</p>
+                      <p className="mt-1 text-sm text-gray-600">{tier.description}</p>
+                    </div>
+                    <div className="flex shrink-0 flex-col items-end gap-1">
+                      {tier.key === "base" && (
+                        <span className="rounded-full bg-[#1f00a3] px-2 py-1 text-[10px] font-semibold uppercase tracking-wide text-white">
+                          Default
+                        </span>
+                      )}
+                      {inForce && tier.key !== "base" && (
+                        <span className="rounded-full bg-green-100 px-2 py-1 text-[10px] font-semibold uppercase tracking-wide text-green-800">
+                          In force
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  {included.length > 0 && (
+                    <p className="mt-3 text-xs font-medium uppercase tracking-wide text-gray-500">
+                      Contains {included.map((key) => tierByKey.get(key)?.name || key).join(", ")}
+                    </p>
+                  )}
+                  <ul className="mt-3 space-y-1.5">
+                    {added.map((feature) => (
+                      <li
+                        key={feature.key}
+                        className={`flex items-start gap-2 text-sm ${feature.active ? "text-gray-800" : "text-gray-400"}`}
                       >
-                        <td className="px-3 py-3">
-                          <div className="capitalize">{row.scope}</div>
-                          {row.assigneeName && (
-                            <div className="text-xs text-gray-500">{row.assigneeName}</div>
+                        <span
+                          className={`mt-0.5 ${feature.active ? "text-[#1f00a3]" : "text-gray-300"}`}
+                        >
+                          ✓
+                        </span>
+                        <span>
+                          {feature.name}
+                          {!feature.active && (
+                            <span className="ml-2 text-xs font-medium uppercase tracking-wide">
+                              Inactive
+                            </span>
                           )}
-                        </td>
-                        <td className="px-3 py-3">
-                          {tierByKey.get(row.tierKey)?.name || row.tierKey}
-                        </td>
-                        <td className="px-3 py-3">{formatWhen(row.startsAt, timeZone)}</td>
-                        <td className="px-3 py-3">{formatWhen(row.endsAt, timeZone)}</td>
-                        <td className="px-3 py-3 capitalize">{row.source}</td>
-                        <td className="px-3 py-3">
-                          <span className={row.inForce ? "text-green-700" : "text-gray-500"}>
-                            {row.status === "cancelled"
-                              ? "Cancelled"
-                              : row.inForce
-                                ? "In force"
-                                : "Not in force"}
-                          </span>
-                        </td>
-                        <td className="px-3 py-3 text-right">
-                          <div className="flex justify-end gap-2">
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              onClick={() =>
-                                openHistory(
-                                  `${tierByKey.get(row.tierKey)?.name || row.tierKey} history`,
-                                  { subject: "entitlement", refId: row.id },
-                                )
-                              }
-                            >
-                              History
-                            </Button>
-                            {row.status === "active" && row.source === "trial" && (
-                              <>
-                                <Button
-                                  size="sm"
-                                  variant="outline"
-                                  disabled={busy}
-                                  onClick={() => extendAssignment(row)}
-                                >
-                                  Extend
-                                </Button>
-                                <Button
-                                  size="sm"
-                                  variant="outline"
-                                  disabled={busy || !row.endsAt}
-                                  onClick={() => reduceAssignment(row)}
-                                >
-                                  Reduce
-                                </Button>
-                              </>
+                          {feature.active && feature.chatAvailable && hasChat && (
+                            <span className="ml-2 rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium text-[#1f00a3]">
+                              Chat on page
+                            </span>
+                          )}
+                          {feature.active && feature.chatAvailable && !hasChat && (
+                            <span className="ml-2 rounded bg-gray-100 px-1.5 py-0.5 text-[10px] font-medium text-gray-500">
+                              Chat not enabled
+                            </span>
+                          )}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                  {inheritedFeatures.length > 0 && (
+                    <p className="mt-3 text-xs leading-5 text-gray-500">
+                      Also includes{" "}
+                      {inheritedFeatures.map((feature, index) => (
+                        <span key={feature.key}>
+                          {index > 0 ? ", " : ""}
+                          {feature.active ? feature.name : `${feature.name} (inactive)`}
+                          {feature.active && feature.chatAvailable && !hasChat
+                            ? " (chat not enabled)"
+                            : ""}
+                        </span>
+                      ))}
+                      .
+                    </p>
+                  )}
+                  {chatHosts.length > 0 && (
+                    <p className="mt-3 text-xs text-gray-600">
+                      {hasChat
+                        ? `Chat opens on ${chatHosts.map((feature) => feature.name).join(", ")}.`
+                        : `Chat stays off on ${chatHosts.map((feature) => feature.name).join(", ")} until Chat is granted.`}
+                    </p>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          <div>
+            <h2 className="text-lg font-semibold text-gray-900">Programs</h2>
+            <p className="mt-1 text-sm text-gray-600">
+              Each row is one program. Superpower is optional and sits beside it. When Superpower is
+              on, home opens that program&apos;s questionnaire first.
+            </p>
+          </div>
+          <div className="space-y-4">
+            {programRows.map((row) =>
+              row.length > 0 ? (
+                <div
+                  key={row.map((tier) => tier.key).join("-")}
+                  className="grid gap-4 md:grid-cols-2"
+                >
+                  {row.map((tier) => addonCard(tier))}
+                </div>
+              ) : null,
+            )}
+            {programRows.every((row) => row.length === 0) && addonTiers.length === 0 && (
+              <p className="text-sm text-gray-600">No add-ons in the catalog.</p>
+            )}
+            {programRows.every((row) => row.length === 0) && addonTiers.length > 0 && (
+              <p className="text-sm text-gray-600">No program add-ons in the catalog.</p>
+            )}
+          </div>
+          {otherAddons.length > 0 && (
+            <>
+              <div>
+                <h2 className="text-lg font-semibold text-gray-900">Other add-ons</h2>
+                <p className="mt-1 text-sm text-gray-600">
+                  These add-ons stay as their own grants beside the plan.
+                </p>
+              </div>
+              <div className="grid gap-4 lg:grid-cols-2 xl:grid-cols-3">
+                {otherAddons.map((tier) => addonCard(tier))}
+              </div>
+            </>
+          )}
+
+          <Card>
+            <CardHeader>
+              <CardTitle>Assign</CardTitle>
+            </CardHeader>
+            <CardContent>
+              <p className="mb-4 text-sm text-gray-600">
+                {platformKey
+                  ? `Each button writes a grant for ${scopeLabel}. Assigning a tier that is already active here updates that grant's end date. A new plan replaces the other plan at this level. An add-on stays beside the plan.`
+                  : "Select a platform, then a plan. An add-on can be saved beside it as a second grant."}
+              </p>
+              <div className="grid gap-4 md:grid-cols-3">
+                <Input
+                  label="Starts"
+                  type="date"
+                  value={startsOn}
+                  onChange={(event) => setStartsOn(event.target.value)}
+                />
+                <Input
+                  label="Ends"
+                  type="date"
+                  value={endsOn}
+                  onChange={(event) => setEndsOn(event.target.value)}
+                  helperText={`Dates use ${timeZone}. Leave empty to keep it until cancelled. A date ends at 23:59.`}
+                />
+                <label className="space-y-1 text-sm">
+                  <span className="block font-medium text-gray-700">Source</span>
+                  <select
+                    className="block h-[42px] w-full rounded-md border border-gray-300 px-3 py-2"
+                    value={source}
+                    onChange={(event) => setSource(event.target.value)}
+                  >
+                    {SOURCES.map((item) => (
+                      <option key={item.value} value={item.value}>
+                        {item.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+              <div className="mt-4 flex flex-wrap gap-3">
+                <Button
+                  disabled={loading || !platformKey || !selectedTier}
+                  loading={busy}
+                  onClick={() => assign(selectedTier)}
+                >
+                  {selectedPlan
+                    ? activeAtThisLevel(selectedTier)
+                      ? `Update ${selectedPlan.name} end date`
+                      : `Assign ${selectedPlan.name}`
+                    : "Assign plan"}
+                </Button>
+                <Button
+                  variant="outline"
+                  disabled={loading || !platformKey || selectedAddon.length === 0}
+                  loading={busy}
+                  onClick={assignAddons}
+                >
+                  {selectedAddonTier
+                    ? activeAtThisLevel(selectedAddonTier.key)
+                      ? `Update ${selectedAddonTier.name} end date`
+                      : `Assign ${selectedAddonTier.name}`
+                    : selectedAddonTiers.length > 1
+                      ? `Save ${selectedAddonTiers.length} add-ons`
+                      : "Assign add-on"}
+                </Button>
+                <Button
+                  disabled={loading || !platformKey || !selectedTier || selectedAddon.length === 0}
+                  loading={busy}
+                  onClick={assignPlanAndAddon}
+                >
+                  {selectedPlan && selectedAddonTiers.length > 0
+                    ? `Save ${selectedPlan.name} and ${selectedAddonTiers.length === 1 ? selectedAddonTiers[0].name : `${selectedAddonTiers.length} add-ons`}`
+                    : "Save plan and add-ons"}
+                </Button>
+              </div>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <CardTitle>Assignments</CardTitle>
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    size="sm"
+                    variant={listMode === "applies" ? "primary" : "outline"}
+                    onClick={() => setListMode("applies")}
+                  >
+                    Everything that applies
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant={listMode === "exact" ? "primary" : "outline"}
+                    onClick={() => setListMode("exact")}
+                  >
+                    This scope only
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={!platformKey}
+                    onClick={() =>
+                      openHistory(`${scopeLabel} history`, {
+                        ...(tId ? { tId } : {}),
+                        ...(userId ? { userId } : {}),
+                      })
+                    }
+                  >
+                    History
+                  </Button>
+                </div>
+              </div>
+            </CardHeader>
+            <CardContent>
+              {!platformKey && (
+                <p className="text-sm text-gray-600">Select a platform to see grants.</p>
+              )}
+              {platformKey && listMode === "applies" && higherGrant && (
+                <p className="mb-3 text-sm text-gray-600">
+                  Nothing is assigned to this {levelName}. The {higherName} grant is listed because
+                  it still applies.
+                </p>
+              )}
+              {platformKey && (
+                <div className="mb-3">
+                  <LevelFilter value={levelFilter} onChange={setLevelFilter} />
+                </div>
+              )}
+              {platformKey && rows.length === 0 && !(usingDefault && levelFilter === "all") && (
+                <p className="text-sm text-gray-600">No grants in this view.</p>
+              )}
+              {(rows.length > 0 || (platformKey && usingDefault && levelFilter === "all")) && (
+                <div className="max-h-80 overflow-auto">
+                  <table className="min-w-full divide-y divide-gray-200 text-sm">
+                    <thead className="sticky top-0 z-10 bg-white shadow-[0_1px_0_0_rgb(229,231,235)]">
+                      <tr className="text-left text-xs uppercase tracking-wide text-gray-500">
+                        <th className="px-3 py-2">Scope</th>
+                        <th className="px-3 py-2">Tier</th>
+                        <th className="px-3 py-2">From</th>
+                        <th className="px-3 py-2">Until</th>
+                        <th className="px-3 py-2">Source</th>
+                        <th className="px-3 py-2">Status</th>
+                        <th className="px-3 py-2"></th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-100">
+                      {usingDefault && levelFilter === "all" && (
+                        <tr className="bg-gray-50">
+                          <td className="px-3 py-3">Everyone</td>
+                          <td className="px-3 py-3">Base</td>
+                          <td className="px-3 py-3">—</td>
+                          <td className="px-3 py-3">Until a tier is assigned</td>
+                          <td className="px-3 py-3">Default</td>
+                          <td className="px-3 py-3 text-green-700">In force</td>
+                          <td className="px-3 py-3"></td>
+                        </tr>
+                      )}
+                      {rows.map((row) => (
+                        <tr
+                          key={row.id}
+                          className={
+                            row.scope === "user"
+                              ? "bg-emerald-50"
+                              : row.scope === "tenant"
+                                ? "bg-sky-50"
+                                : "bg-violet-50"
+                          }
+                        >
+                          <td className="px-3 py-3">
+                            <div className="capitalize">{row.scope}</div>
+                            {row.assigneeName && (
+                              <div className="text-xs text-gray-500">{row.assigneeName}</div>
                             )}
-                            {row.status === "active" && (
+                          </td>
+                          <td className="px-3 py-3">
+                            {tierByKey.get(row.tierKey)?.name || row.tierKey}
+                          </td>
+                          <td className="px-3 py-3">{formatWhen(row.startsAt, timeZone)}</td>
+                          <td className="px-3 py-3">{formatWhen(row.endsAt, timeZone)}</td>
+                          <td className="px-3 py-3 capitalize">{row.source}</td>
+                          <td className="px-3 py-3">
+                            <span className={row.inForce ? "text-green-700" : "text-gray-500"}>
+                              {row.status === "cancelled"
+                                ? "Cancelled"
+                                : row.inForce
+                                  ? "In force"
+                                  : "Not in force"}
+                            </span>
+                          </td>
+                          <td className="px-3 py-3 text-right">
+                            <div className="flex justify-end gap-2">
                               <Button
                                 size="sm"
                                 variant="outline"
-                                onClick={() => setPendingCancel(row)}
+                                onClick={() =>
+                                  openHistory(
+                                    `${tierByKey.get(row.tierKey)?.name || row.tierKey} history`,
+                                    { subject: "entitlement", refId: row.id },
+                                  )
+                                }
                               >
-                                Cancel
+                                History
                               </Button>
-                            )}
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader>
-            <div className="flex items-center justify-between gap-3">
-              <CardTitle>{tId ? "Tenant trial" : "Platform trial"}</CardTitle>
-              <div className="flex items-center gap-2">
-                {platformKey && (
-                  <span
-                    className={`rounded-full px-2 py-1 text-[10px] font-semibold uppercase tracking-wide ${
-                      ownTrial?.active
-                        ? "bg-green-100 text-green-800"
-                        : ownTrial
-                          ? "bg-amber-100 text-amber-800"
-                          : "bg-gray-100 text-gray-600"
-                    }`}
-                  >
-                    {ownTrial?.active ? "Saved" : ownTrial ? "Cancelled" : "Not saved"}
-                  </span>
-                )}
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={!platformKey || !(ownTrial || platformTrial)}
-                  onClick={() => {
-                    const policy = ownTrial || platformTrial;
-                    if (!policy) return;
-                    const label = policy.tId ? "Tenant trial" : "Platform trial";
-                    openHistory(`${label} history`, { subject: "trial", refId: policy.id });
-                  }}
-                >
-                  History
-                </Button>
-              </div>
-            </div>
-          </CardHeader>
-          <CardContent>
-            <p className="mb-4 text-sm text-gray-600">
-              {!platformKey && "Select a platform to see its trial."}
-              {platformKey &&
-                !tId &&
-                ownTrial?.active &&
-                "This platform trial is saved. It applies to every tenant that does not have its own trial."}
-              {platformKey &&
-                !tId &&
-                ownTrial &&
-                !ownTrial.active &&
-                "This platform trial is cancelled. It does not apply until it is saved as active again."}
-              {platformKey &&
-                !tId &&
-                !ownTrial &&
-                "No platform trial is saved yet. These are the defaults."}
-              {platformKey &&
-                tId &&
-                ownTrial?.active &&
-                "A trial is saved for this tenant. It replaces the platform trial. A user selection still uses this tenant trial."}
-              {platformKey &&
-                tId &&
-                ownTrial &&
-                !ownTrial.active &&
-                "This tenant trial is cancelled. The platform trial applies again while this one stays off."}
-              {platformKey &&
-                tId &&
-                !ownTrial &&
-                platformTrial &&
-                "No trial is saved for this tenant. The platform trial is shown because it applies to this tenant and its users."}
-              {platformKey &&
-                tId &&
-                !ownTrial &&
-                !platformTrial &&
-                "No trial is saved for this tenant or the platform. These are the defaults."}
-              {overview?.policies.effective && (
-                <>
-                  {" "}
-                  The clock that applies writes{" "}
-                  {overview.policies.effective.grantTierKeys
-                    .map((key) => tierByKey.get(key)?.name || key)
-                    .join(", ") || "no tier"}
-                  .
-                </>
+                              {row.status === "active" && row.source === "trial" && (
+                                <>
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    disabled={busy}
+                                    onClick={() => extendAssignment(row)}
+                                  >
+                                    Extend
+                                  </Button>
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    disabled={busy || !row.endsAt}
+                                    onClick={() => reduceAssignment(row)}
+                                  >
+                                    Reduce
+                                  </Button>
+                                </>
+                              )}
+                              {row.status === "active" && (
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={() => setPendingCancel(row)}
+                                >
+                                  Cancel
+                                </Button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               )}
-            </p>
-            <div className="grid gap-4 md:grid-cols-2">
-              <Input
-                label="Days"
-                type="number"
-                min={1}
-                value={policyDays}
-                onChange={(event) => setPolicyDays(event.target.value)}
-              />
-              <label className="space-y-1 text-sm">
-                <span className="block font-medium text-gray-700">Clock starts</span>
-                <select
-                  className="block w-full rounded-md border border-gray-300 px-3 py-2"
-                  value={policyStarts}
-                  onChange={(event) => setPolicyStarts(event.target.value)}
-                >
-                  {STARTS_ON.map((item) => (
-                    <option key={item.value} value={item.value}>
-                      {item.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <MultiSelect
-                label="Tiers opened"
-                value={policyTiers}
-                onChange={setPolicyTiers}
-                options={tiers
-                  .filter((tier) => tier.active)
-                  .map((tier) => ({ value: tier.key, label: tier.name }))}
-              />
-              <MultiSelect
-                label="After the trial"
-                value={policyAfter}
-                onChange={setPolicyAfter}
-                options={tiers
-                  .filter((tier) => tier.active)
-                  .map((tier) => ({ value: tier.key, label: tier.name }))}
-              />
-            </div>
-            <label className="mt-4 flex items-center gap-2 text-sm text-gray-700">
-              <input
-                type="checkbox"
-                checked={policyActive}
-                onChange={(event) => setPolicyActive(event.target.checked)}
-              />
-              Policy is active
-            </label>
-            <div className="mt-4 flex flex-wrap items-end gap-3">
-              <Button disabled={loading || !platformKey} loading={busy} onClick={savePolicy}>
-                Save trial
-              </Button>
-              <Button
-                variant="outline"
-                className="!border-red-200 !text-red-700 hover:!bg-red-50"
-                disabled={!platformKey || !ownTrial?.active || busy}
-                onClick={() => setPendingTrialCancel(true)}
-              >
-                Cancel trial
-              </Button>
-              <div className="w-28">
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <div className="flex items-center justify-between gap-3">
+                <CardTitle>{tId ? "Tenant trial" : "Platform trial"}</CardTitle>
+                <div className="flex items-center gap-2">
+                  {platformKey && (
+                    <span
+                      className={`rounded-full px-2 py-1 text-[10px] font-semibold uppercase tracking-wide ${
+                        ownTrial?.active
+                          ? "bg-green-100 text-green-800"
+                          : ownTrial
+                            ? "bg-amber-100 text-amber-800"
+                            : "bg-gray-100 text-gray-600"
+                      }`}
+                    >
+                      {ownTrial?.active ? "Saved" : ownTrial ? "Cancelled" : "Not saved"}
+                    </span>
+                  )}
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={!platformKey || !(ownTrial || platformTrial)}
+                    onClick={() => {
+                      const policy = ownTrial || platformTrial;
+                      if (!policy) return;
+                      const label = policy.tId ? "Tenant trial" : "Platform trial";
+                      openHistory(`${label} history`, { subject: "trial", refId: policy.id });
+                    }}
+                  >
+                    History
+                  </Button>
+                </div>
+              </div>
+            </CardHeader>
+            <CardContent>
+              <p className="mb-4 text-sm text-gray-600">
+                {!platformKey && "Select a platform to see its trial."}
+                {platformKey &&
+                  !tId &&
+                  ownTrial?.active &&
+                  "This platform trial is saved. It applies to every tenant that does not have its own trial."}
+                {platformKey &&
+                  !tId &&
+                  ownTrial &&
+                  !ownTrial.active &&
+                  "This platform trial is cancelled. It does not apply until it is saved as active again."}
+                {platformKey &&
+                  !tId &&
+                  !ownTrial &&
+                  "No platform trial is saved yet. These are the defaults."}
+                {platformKey &&
+                  tId &&
+                  ownTrial?.active &&
+                  "A trial is saved for this tenant. It replaces the platform trial. A user selection still uses this tenant trial."}
+                {platformKey &&
+                  tId &&
+                  ownTrial &&
+                  !ownTrial.active &&
+                  "This tenant trial is cancelled. The platform trial applies again while this one stays off."}
+                {platformKey &&
+                  tId &&
+                  !ownTrial &&
+                  platformTrial &&
+                  "No trial is saved for this tenant. The platform trial is shown because it applies to this tenant and its users."}
+                {platformKey &&
+                  tId &&
+                  !ownTrial &&
+                  !platformTrial &&
+                  "No trial is saved for this tenant or the platform. These are the defaults."}
+                {overview?.policies.effective && (
+                  <>
+                    {" "}
+                    The clock that applies writes{" "}
+                    {overview.policies.effective.grantTierKeys
+                      .map((key) => tierByKey.get(key)?.name || key)
+                      .join(", ") || "no tier"}
+                    .
+                  </>
+                )}
+              </p>
+              <div className="grid gap-4 md:grid-cols-2">
                 <Input
                   label="Days"
                   type="number"
                   min={1}
-                  value={extendDays}
-                  onChange={(event) => setExtendDays(event.target.value)}
+                  value={policyDays}
+                  onChange={(event) => setPolicyDays(event.target.value)}
+                />
+                <label className="space-y-1 text-sm">
+                  <span className="block font-medium text-gray-700">Clock starts</span>
+                  <select
+                    className="block w-full rounded-md border border-gray-300 px-3 py-2"
+                    value={policyStarts}
+                    onChange={(event) => setPolicyStarts(event.target.value)}
+                  >
+                    {STARTS_ON.map((item) => (
+                      <option key={item.value} value={item.value}>
+                        {item.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <MultiSelect
+                  label="Tiers opened"
+                  value={policyTiers}
+                  onChange={setPolicyTiers}
+                  options={tiers
+                    .filter((tier) => tier.active)
+                    .map((tier) => ({ value: tier.key, label: tier.name }))}
+                />
+                <MultiSelect
+                  label="After the trial"
+                  value={policyAfter}
+                  onChange={setPolicyAfter}
+                  options={tiers
+                    .filter((tier) => tier.active)
+                    .map((tier) => ({ value: tier.key, label: tier.name }))}
                 />
               </div>
-              <Button
-                variant="outline"
-                disabled={!platformKey || !ownTrial || busy}
-                onClick={extendPolicy}
-              >
-                Extend trial
-              </Button>
-              <Button
-                variant="outline"
-                disabled={!platformKey || !ownTrial || ownTrial.durationDays <= 1 || busy}
-                onClick={reducePolicy}
-              >
-                Reduce trial
-              </Button>
-            </div>
-            <p className="mt-2 text-xs text-gray-500">
-              Extend adds these days to the saved trial. Reduce takes them off and leaves at least
-              one day. Cancel stops the trial, and saving it as active turns it back on. A trial
-              grant in Assignments uses the same day count.
-            </p>
-          </CardContent>
-        </Card>
+              <label className="mt-4 flex items-center gap-2 text-sm text-gray-700">
+                <input
+                  type="checkbox"
+                  checked={policyActive}
+                  onChange={(event) => setPolicyActive(event.target.checked)}
+                />
+                Policy is active
+              </label>
+              <div className="mt-4 flex flex-wrap items-end gap-3">
+                <Button disabled={loading || !platformKey} loading={busy} onClick={savePolicy}>
+                  Save trial
+                </Button>
+                <Button
+                  variant="outline"
+                  className="!border-red-200 !text-red-700 hover:!bg-red-50"
+                  disabled={!platformKey || !ownTrial?.active || busy}
+                  onClick={() => setPendingTrialCancel(true)}
+                >
+                  Cancel trial
+                </Button>
+                <div className="w-28">
+                  <Input
+                    label="Days"
+                    type="number"
+                    min={1}
+                    value={extendDays}
+                    onChange={(event) => setExtendDays(event.target.value)}
+                  />
+                </div>
+                <Button
+                  variant="outline"
+                  disabled={!platformKey || !ownTrial || busy}
+                  onClick={extendPolicy}
+                >
+                  Extend trial
+                </Button>
+                <Button
+                  variant="outline"
+                  disabled={!platformKey || !ownTrial || ownTrial.durationDays <= 1 || busy}
+                  onClick={reducePolicy}
+                >
+                  Reduce trial
+                </Button>
+              </div>
+              <p className="mt-2 text-xs text-gray-500">
+                Extend adds these days to the saved trial. Reduce takes them off and leaves at least
+                one day. Cancel stops the trial, and saving it as active turns it back on. A trial
+                grant in Assignments uses the same day count.
+              </p>
+            </CardContent>
+          </Card>
+        </div>
       </div>
       {pendingTrialCancel && (
         <div
