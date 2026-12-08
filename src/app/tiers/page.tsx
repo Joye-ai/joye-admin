@@ -605,21 +605,6 @@ function TiersPageContent() {
     await loadOverview(platformKey, tId, userId);
   };
 
-  const importCatalog = async () => {
-    setBusy(true);
-    setError("");
-    try {
-      const data = await post<CatalogResponse>("/admin/tiers/catalog/import");
-      applyCatalog(data);
-      setNotice("Feature and tier catalog loaded.");
-      if (platformKey) await refresh();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Import failed");
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const saveGrant = (tierKey: string) =>
     post<{
       replaced?: string[];
@@ -1161,9 +1146,6 @@ function TiersPageContent() {
           >
             View assignments
           </Link>
-          <Button variant="outline" onClick={importCatalog} loading={busy}>
-            Load catalog
-          </Button>
         </div>
       }
     >
@@ -1196,8 +1178,8 @@ function TiersPageContent() {
         )}
         {!catalogReady && (
           <Alert variant="warning">
-            The feature catalog is empty on this database. Load catalog to import the app pages,
-            chat hosts, and tiers.
+            The feature catalog is empty on this database. The app pages, chat hosts, and tiers have
+            not been loaded.
           </Alert>
         )}
 
