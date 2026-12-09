@@ -53,6 +53,7 @@ const CATEGORY_OPTIONS = [
   { label: "Make Today Great", value: "today-great" },
   { label: "Monday Insights", value: "monday-insights" },
   { label: "Daily Suggestions", value: "daily-suggestions" },
+  { label: "Empathetic AI Lab", value: "empathetic-ai-lab" },
 ] as const;
 
 const LEVEL_LABEL: Record<PromptLevel, string> = {
@@ -322,7 +323,8 @@ export default function PromptsPage() {
             <p className="pb-4 text-sm text-gray-500">
               Showing <span className="font-medium text-gray-700">{scopeLabel}</span>. A tenant row
               is used when both platform and tenant are set. A platform row is used when only the
-              platform is set. Otherwise chat and Monday analytics use the global default.
+              platform is set. Otherwise chat, Monday analytics, and Empathetic AI Lab use the
+              global default.
             </p>
             {error && (
               <div className="mt-2">
