@@ -3,6 +3,10 @@
 import { useRouter } from "next/navigation";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import {
+  PersonalizationUsersTable,
+  type PersonalizationUserRow,
+} from "@/components/client-report/PersonalizationUsersTable";
 import { WellbeingDashboard } from "@/components/client-report/WellbeingDashboard";
 import { WellbeingMonthlyExportButton } from "@/components/client-report/WellbeingMonthlyExportButton";
 import { Layout } from "@/components/layout";
@@ -341,6 +345,56 @@ interface FeatureUsageRow {
   usersWithFeature: number;
   totalViews: number | null;
   userCount: number;
+}
+
+interface PersonalizationAnalyticsRecord {
+  platformKey: string;
+  tId: string;
+  orgName: string;
+  employeeId: string;
+  email: string;
+  department: string | null;
+  officeLocation: string | null;
+  aiProfileSet: boolean;
+  aiProfileLastUpdated: string | null;
+  aiProfileAnsweredCount: number;
+  aiProfileQ1Answered: boolean;
+  aiProfileQ2Answered: boolean;
+  aiProfileQ3Answered: boolean;
+  aiProfileQ4Answered: boolean;
+  aiProfileQ5Answered: boolean;
+  aiProfileQ6Answered: boolean;
+  aiProfileQ7Answered: boolean;
+  notificationDays: string;
+  notificationDaysCount: number;
+  notificationDiDaysCount: number;
+  notificationFrDaysCount: number;
+  notificationDiEnabled: boolean;
+  notificationFrEnabled: boolean;
+  diMonday: boolean;
+  diTuesday: boolean;
+  diWednesday: boolean;
+  diThursday: boolean;
+  diFriday: boolean;
+  frMonday: boolean;
+  frWednesday: boolean;
+  frFriday: boolean;
+  pwaDiTue: number;
+  pwaDiWed: number;
+  pwaDiThu: number;
+  pwaDiFri: number;
+  pwaDailySuggestion: number;
+  pwaMwf: number;
+  pwaByb: number;
+  pwaHappyGoal: number;
+}
+
+interface PersonalizationAnalyticsResponse {
+  year: number;
+  months: number[];
+  platformKey: string;
+  tIds: string[];
+  records: PersonalizationAnalyticsRecord[];
 }
 
 interface DriverMonthRow {
@@ -780,6 +834,7 @@ export default function WellbeingAnalyticsPage() {
   const [driverRows, setDriverRows] = useState<DriverMonthRow[]>([]);
   const [categoryRows, setCategoryRows] = useState<CategoryMonthRow[]>([]);
   const [featureUsageRows, setFeatureUsageRows] = useState<FeatureUsageRow[]>([]);
+  const [personalizationRows, setPersonalizationRows] = useState<PersonalizationUserRow[]>([]);
   const [departmentWiBars, setDepartmentWiBars] = useState<WiBreakdownBar[]>([]);
   const [locationWiBars, setLocationWiBars] = useState<WiBreakdownBar[]>([]);
   const [orgSummaryRows, setOrgSummaryRows] = useState<OrgSummaryResult[]>([]);
@@ -925,6 +980,7 @@ export default function WellbeingAnalyticsPage() {
     setDriverRows([]);
     setCategoryRows([]);
     setFeatureUsageRows([]);
+    setPersonalizationRows([]);
     setDepartmentWiBars([]);
     setLocationWiBars([]);
     setOrgSummaryRows([]);
@@ -1069,6 +1125,61 @@ export default function WellbeingAnalyticsPage() {
             a.month - b.month ||
             b.usersWithFeature - a.usersWithFeature ||
             a.label.localeCompare(b.label),
+        ),
+    [orgNameByTid],
+  );
+
+  const mapPersonalizationRecords = useCallback(
+    (records: PersonalizationAnalyticsRecord[]): PersonalizationUserRow[] =>
+      records
+        .map((record) => ({
+          id: `${record.platformKey}-${record.tId}-${record.employeeId}`,
+          platformKey: record.platformKey,
+          orgName: orgNameByTid.get(record.tId) || record.orgName || record.tId,
+          tId: record.tId,
+          employeeId: record.employeeId,
+          email: record.email,
+          department: record.department,
+          officeLocation: record.officeLocation,
+          aiProfileSet: record.aiProfileSet,
+          aiProfileLastUpdated: record.aiProfileLastUpdated,
+          aiProfileAnsweredCount: record.aiProfileAnsweredCount,
+          aiProfileQ1Answered: record.aiProfileQ1Answered,
+          aiProfileQ2Answered: record.aiProfileQ2Answered,
+          aiProfileQ3Answered: record.aiProfileQ3Answered,
+          aiProfileQ4Answered: record.aiProfileQ4Answered,
+          aiProfileQ5Answered: record.aiProfileQ5Answered,
+          aiProfileQ6Answered: record.aiProfileQ6Answered,
+          aiProfileQ7Answered: record.aiProfileQ7Answered,
+          notificationDays: record.notificationDays,
+          notificationDaysCount: record.notificationDaysCount,
+          notificationDiDaysCount: record.notificationDiDaysCount,
+          notificationFrDaysCount: record.notificationFrDaysCount,
+          notificationDiEnabled: record.notificationDiEnabled,
+          notificationFrEnabled: record.notificationFrEnabled,
+          diMonday: record.diMonday,
+          diTuesday: record.diTuesday,
+          diWednesday: record.diWednesday,
+          diThursday: record.diThursday,
+          diFriday: record.diFriday,
+          frMonday: record.frMonday,
+          frWednesday: record.frWednesday,
+          frFriday: record.frFriday,
+          pwaDiTue: record.pwaDiTue,
+          pwaDiWed: record.pwaDiWed,
+          pwaDiThu: record.pwaDiThu,
+          pwaDiFri: record.pwaDiFri,
+          pwaDailySuggestion: record.pwaDailySuggestion,
+          pwaMwf: record.pwaMwf,
+          pwaByb: record.pwaByb,
+          pwaHappyGoal: record.pwaHappyGoal,
+        }))
+        .sort(
+          (a, b) =>
+            a.orgName.localeCompare(b.orgName) ||
+            Number(b.aiProfileSet) - Number(a.aiProfileSet) ||
+            b.aiProfileAnsweredCount - a.aiProfileAnsweredCount ||
+            a.email.localeCompare(b.email),
         ),
     [orgNameByTid],
   );
@@ -1309,6 +1420,22 @@ export default function WellbeingAnalyticsPage() {
     };
   }, [featureUsageTableRows]);
 
+  /** Personalize page adoption from Feature usage (selected months) for the settings-set counter. */
+  const personalizePageUsage = useMemo(() => {
+    let users = 0;
+    let views = 0;
+    let hasViews = false;
+    for (const row of featureUsageTableRows) {
+      if (row.page !== "personalize") continue;
+      users += row.usersWithFeature || 0;
+      if (row.totalViews != null) {
+        views += row.totalViews;
+        hasViews = true;
+      }
+    }
+    return { users, views: hasViews ? views : null };
+  }, [featureUsageTableRows]);
+
   /** Pivot chat sessions: month rows × chat-type columns. */
   const chatMonthlyPivot = useMemo(() => {
     const typeSet = new Set<string>();
@@ -1411,6 +1538,7 @@ export default function WellbeingAnalyticsPage() {
     setDriverRows([]);
     setCategoryRows([]);
     setFeatureUsageRows([]);
+    setPersonalizationRows([]);
     setDepartmentWiBars([]);
     setLocationWiBars([]);
     setOrgSummaryRows([]);
@@ -1422,6 +1550,7 @@ export default function WellbeingAnalyticsPage() {
     const batches = chunk(selectedOrgs, TENANT_BATCH_SIZE);
     const allRecords: WellbeingAnalyticsRecord[] = [];
     const allDepartmentRecords: WellbeingAnalyticsRecord[] = [];
+    const allPersonalizationRecords: PersonalizationAnalyticsRecord[] = [];
     const allLocationRecords: WellbeingAnalyticsRecord[] = [];
     const allDriverRecords: EmotionalDriverAnalyticsRecord[] = [];
     const allCategoryRecords: EmotionalCategoryAnalyticsRecord[] = [];
@@ -1561,6 +1690,7 @@ export default function WellbeingAnalyticsPage() {
           Promise<FeatureUsageAnalyticsResponse[]>,
           Promise<WellbeingAnalyticsResponse>,
           Promise<WellbeingAnalyticsResponse>,
+          Promise<PersonalizationAnalyticsResponse>,
         ] = [
           Promise.all(wellbeingRequests),
           post<EmotionalDriverAnalyticsResponse>("/admin/emotional-drivers-analytics", payloadBase),
@@ -1572,6 +1702,13 @@ export default function WellbeingAnalyticsPage() {
           post<WellbeingAnalyticsResponse>("/admin/wellbeing-analytics", {
             ...periodWiPayload,
             viewMode: "location",
+          }),
+          post<PersonalizationAnalyticsResponse>("/admin/personalization-analytics", {
+            platformKey: platform,
+            tIds,
+            year: yearNum,
+            months: selectedMonths,
+            ...attributeFilters,
           }),
         ];
 
@@ -1599,6 +1736,7 @@ export default function WellbeingAnalyticsPage() {
           featureUsageResponses,
           departmentWiResponse,
           locationWiResponse,
+          personalizationResponse,
         ] = coreResults;
 
         for (const wellbeingResponse of wellbeingResponses) {
@@ -1611,6 +1749,7 @@ export default function WellbeingAnalyticsPage() {
         for (const featureUsageResponse of featureUsageResponses) {
           allFeatureUsageRecords.push(...(featureUsageResponse?.records || []));
         }
+        allPersonalizationRecords.push(...(personalizationResponse?.records || []));
         for (const chatRes of chatResults) {
           allChatMonthly.push(...(chatRes?.records || []));
         }
@@ -1626,6 +1765,7 @@ export default function WellbeingAnalyticsPage() {
         setDriverRows(mapDriverRecords(allDriverRecords));
         setCategoryRows(mapCategoryRecords(allCategoryRecords));
         setFeatureUsageRows(mapFeatureUsageRecords(allFeatureUsageRecords));
+        setPersonalizationRows(mapPersonalizationRecords(allPersonalizationRecords));
         setChatMonthlyRows(mergeChatMonthlyRows(allChatMonthly));
 
         // MAU: Period + Lifetime in parallel (mauLite is light enough). Chart is 1 request per
@@ -1765,14 +1905,18 @@ export default function WellbeingAnalyticsPage() {
       console.error(e);
       const base = e instanceof Error ? e.message : "Failed to load client report";
       setError(
-        allRecords.length > 0 || allDriverRecords.length > 0 || allFeatureUsageRecords.length > 0
+        allRecords.length > 0 ||
+          allDriverRecords.length > 0 ||
+          allFeatureUsageRecords.length > 0 ||
+          allPersonalizationRecords.length > 0
           ? `${base} (${completedTenants} of ${selectedOrgs.length} tenants loaded.)`
           : base,
       );
       if (
         allRecords.length === 0 &&
         allDriverRecords.length === 0 &&
-        allFeatureUsageRecords.length === 0
+        allFeatureUsageRecords.length === 0 &&
+        allPersonalizationRecords.length === 0
       ) {
         setRows([]);
         setDepartmentRows([]);
@@ -1780,6 +1924,7 @@ export default function WellbeingAnalyticsPage() {
         setDriverRows([]);
         setCategoryRows([]);
         setFeatureUsageRows([]);
+        setPersonalizationRows([]);
         setDepartmentWiBars([]);
         setLocationWiBars([]);
         setOrgSummaryRows([]);
@@ -1805,6 +1950,7 @@ export default function WellbeingAnalyticsPage() {
     mapDriverRecords,
     mapCategoryRecords,
     mapFeatureUsageRecords,
+    mapPersonalizationRecords,
   ]);
 
   return (
@@ -3063,6 +3209,14 @@ export default function WellbeingAnalyticsPage() {
               </div>
             </CardContent>
           </Card>
+        )}
+
+        {hasLoaded && (
+          <PersonalizationUsersTable
+            rows={personalizationRows}
+            personalizePageViewUsers={personalizePageUsage.users}
+            personalizePageViews={personalizePageUsage.views}
+          />
         )}
 
         {hasLoaded && (

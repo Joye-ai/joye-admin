@@ -1,6 +1,6 @@
 "use client";
 
-import { toPng } from "html-to-image";
+import { toJpeg } from "html-to-image";
 import { jsPDF } from "jspdf";
 import {
   Fragment,
@@ -13,8 +13,87 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
+import { flushSync } from "react-dom";
 
 import { Button } from "@/components/ui";
+
+const EXPORT_COLOR_STYLE_PROPS = [
+  "color",
+  "background-color",
+  "border-top-color",
+  "border-right-color",
+  "border-bottom-color",
+  "border-left-color",
+  "outline-color",
+  "text-decoration-color",
+  "fill",
+  "stroke",
+] as const;
+
+function cssColorNeedsSanitize(value: string) {
+  return /oklch|oklab|lab\(|lch\(|color-mix\(/i.test(value);
+}
+
+let colorConvertCanvas: HTMLCanvasElement | null = null;
+let colorConvertCtx: CanvasRenderingContext2D | null = null;
+const colorConvertCache = new Map<string, string>();
+
+/** Convert modern CSS colors to rgba() via one shared canvas (html-to-image cannot parse lab/oklch). */
+function cssColorToRgba(color: string): string {
+  const value = String(color || "").trim();
+  if (!value || value === "transparent") return value || "rgba(0, 0, 0, 0)";
+  if (!cssColorNeedsSanitize(value)) return value;
+  const cached = colorConvertCache.get(value);
+  if (cached) return cached;
+  try {
+    if (!colorConvertCanvas || !colorConvertCtx) {
+      colorConvertCanvas = document.createElement("canvas");
+      colorConvertCanvas.width = 1;
+      colorConvertCanvas.height = 1;
+      colorConvertCtx = colorConvertCanvas.getContext("2d", { willReadFrequently: true });
+    }
+    const ctx = colorConvertCtx;
+    if (!ctx) return "rgba(0, 0, 0, 0)";
+    ctx.fillStyle = "#000000";
+    ctx.fillStyle = value;
+    ctx.fillRect(0, 0, 1, 1);
+    const [r, g, b, a] = ctx.getImageData(0, 0, 1, 1).data;
+    const next = `rgba(${r}, ${g}, ${b}, ${a / 255})`;
+    colorConvertCache.set(value, next);
+    return next;
+  } catch {
+    return "rgba(0, 0, 0, 0)";
+  }
+}
+
+/**
+ * html-to-image copies getComputedStyle onto the clone. Tailwind v4 lab()/oklch() values
+ * then crash SVG foreignObject parsing. Force rgba() inline on the live tree first.
+ */
+function sanitizeLiveTreeColorsForExport(root: HTMLElement, remember: (el: HTMLElement) => void) {
+  const nodes = [root, ...Array.from(root.querySelectorAll<HTMLElement>("*"))];
+  for (const el of nodes) {
+    const cs = window.getComputedStyle(el);
+    let touched = false;
+    for (const prop of EXPORT_COLOR_STYLE_PROPS) {
+      const raw = cs.getPropertyValue(prop);
+      if (!cssColorNeedsSanitize(raw)) continue;
+      if (!touched) {
+        remember(el);
+        touched = true;
+      }
+      el.style.setProperty(prop, cssColorToRgba(raw));
+    }
+    const shadow = cs.boxShadow;
+    if (shadow && shadow !== "none" && cssColorNeedsSanitize(shadow)) {
+      if (!touched) {
+        remember(el);
+        touched = true;
+      }
+      el.style.boxShadow = "none";
+    }
+  }
+}
 
 function isEmptyHighlightsHtml(html: string) {
   return !html
@@ -60,13 +139,53 @@ function runHighlightsFormat(command: string, value?: string) {
   document.execCommand(command, false, value);
 }
 
-/** Wrap the current selection in a span with inline styles (font size, line-height, etc.). */
-function applyHighlightsInlineStyle(styles: Partial<CSSStyleDeclaration>) {
+function rangeIsInEditor(editor: HTMLElement, range: Range) {
+  return editor === range.commonAncestorContainer || editor.contains(range.commonAncestorContainer);
+}
+
+function restoreHighlightsRange(editor: HTMLElement | null, savedRange?: Range | null) {
+  if (!editor) return null;
+  editor.focus();
   const selection = window.getSelection();
-  if (!selection || selection.rangeCount === 0 || selection.isCollapsed) return;
+  if (!selection) return null;
+  if (savedRange) {
+    try {
+      selection.removeAllRanges();
+      selection.addRange(savedRange);
+    } catch {
+      /* range can go stale after DOM edits */
+    }
+  }
+  if (selection.rangeCount === 0) return null;
   const range = selection.getRangeAt(0);
+  return rangeIsInEditor(editor, range) ? range : null;
+}
+
+function placeCaretInNode(node: Node, offset = node.childNodes.length) {
+  const selection = window.getSelection();
+  const next = document.createRange();
+  next.setStart(node, offset);
+  next.collapse(true);
+  selection?.removeAllRanges();
+  selection?.addRange(next);
+}
+
+/** Caret only: new typing after the cursor uses these styles. Existing text is unchanged. */
+function insertTypingStyleSpan(range: Range, styles: Record<string, string>) {
   const span = document.createElement("span");
-  Object.assign(span.style, styles);
+  for (const [prop, value] of Object.entries(styles)) {
+    span.style.setProperty(prop, value);
+  }
+  span.appendChild(document.createTextNode("\u200B"));
+  range.insertNode(span);
+  placeCaretInNode(span.firstChild as Text, 1);
+}
+
+function applyStyleToRange(range: Range, styles: Record<string, string>) {
+  const span = document.createElement("span");
+  for (const [prop, value] of Object.entries(styles)) {
+    span.style.setProperty(prop, value);
+  }
   try {
     range.surroundContents(span);
   } catch {
@@ -74,10 +193,63 @@ function applyHighlightsInlineStyle(styles: Partial<CSSStyleDeclaration>) {
     span.appendChild(fragment);
     range.insertNode(span);
   }
-  selection.removeAllRanges();
+  const selection = window.getSelection();
+  selection?.removeAllRanges();
   const next = document.createRange();
   next.selectNodeContents(span);
-  selection.addRange(next);
+  selection?.addRange(next);
+}
+
+function applyHighlightsInlineStyle(
+  editor: HTMLElement | null,
+  styles: Record<string, string>,
+  savedRange?: Range | null,
+) {
+  const range = restoreHighlightsRange(editor, savedRange);
+  if (!editor || !range) return;
+  if (range.collapsed) {
+    insertTypingStyleSpan(range, styles);
+    return;
+  }
+  applyStyleToRange(range, styles);
+}
+
+function rewriteMarkerFontSizes(root: ParentNode, fontSize: string) {
+  root.querySelectorAll("font, span").forEach((el) => {
+    if (!(el instanceof HTMLElement)) return;
+    const attrSize = el.getAttribute("size");
+    const cssSize = el.style.fontSize;
+    if (
+      attrSize === "7" ||
+      cssSize === "xxx-large" ||
+      cssSize === "-webkit-xxx-large" ||
+      cssSize === "x-large"
+    ) {
+      el.removeAttribute("size");
+      el.style.setProperty("font-size", fontSize);
+    }
+  });
+}
+
+/**
+ * Selected text: resize only that range.
+ * Caret: size applies to characters typed after the cursor.
+ */
+function applyHighlightsFontSize(
+  editor: HTMLElement | null,
+  fontSize: string,
+  savedRange?: Range | null,
+) {
+  if (!editor || !fontSize) return;
+  const range = restoreHighlightsRange(editor, savedRange);
+  if (!range) return;
+  if (range.collapsed) {
+    insertTypingStyleSpan(range, { "font-size": fontSize });
+    return;
+  }
+  document.execCommand("styleWithCSS", false, "true");
+  document.execCommand("fontSize", false, "7");
+  rewriteMarkerFontSizes(editor, fontSize);
 }
 
 const HIGHLIGHTS_FORMAT_ACTIONS: Array<{
@@ -142,6 +314,97 @@ const HIGHLIGHTS_LINE_HEIGHTS = [
   { label: "2", value: "2" },
 ];
 
+type HighlightsToolbarState = {
+  fontSize: string;
+  lineHeight: string;
+  color: string;
+  highlight: string;
+  bold: boolean;
+  italic: boolean;
+  underline: boolean;
+  heading: boolean;
+};
+
+const DEFAULT_HIGHLIGHTS_TOOLBAR: HighlightsToolbarState = {
+  fontSize: "14px",
+  lineHeight: "1.5",
+  color: "#334155",
+  highlight: "#ffffff",
+  bold: false,
+  italic: false,
+  underline: false,
+  heading: false,
+};
+
+function nearestToolbarOption(value: number, options: Array<{ value: string }>) {
+  let best = options[0]?.value || "";
+  let bestDiff = Number.POSITIVE_INFINITY;
+  for (const opt of options) {
+    const diff = Math.abs(Number.parseFloat(opt.value) - value);
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      best = opt.value;
+    }
+  }
+  return best;
+}
+
+function cssColorToHex(color: string) {
+  const value = String(color || "").trim();
+  if (!value || value === "transparent" || value === "rgba(0, 0, 0, 0)") return "#ffffff";
+  if (value.startsWith("#")) {
+    if (value.length === 4) {
+      return `#${value[1]}${value[1]}${value[2]}${value[2]}${value[3]}${value[3]}`.toLowerCase();
+    }
+    return value.slice(0, 7).toLowerCase();
+  }
+  const match = value.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
+  if (!match) return "#334155";
+  return `#${[match[1], match[2], match[3]]
+    .map((part) => Number(part).toString(16).padStart(2, "0"))
+    .join("")}`;
+}
+
+function elementAtHighlightsRange(range: Range | null, editor: HTMLElement) {
+  if (!range) return editor;
+  let node: Node | null = range.startContainer;
+  if (node.nodeType === Node.TEXT_NODE) node = node.parentNode;
+  if (node instanceof HTMLElement && (editor === node || editor.contains(node))) return node;
+  return editor;
+}
+
+function readHighlightsToolbar(editor: HTMLElement, range: Range | null): HighlightsToolbarState {
+  const el = elementAtHighlightsRange(range, editor);
+  const computed = window.getComputedStyle(el);
+  const fontPx = Number.parseFloat(computed.fontSize) || 14;
+  const lineHeight = computed.lineHeight;
+  const lineRatio =
+    lineHeight === "normal" || !Number.parseFloat(lineHeight)
+      ? 1.5
+      : Number.parseFloat(lineHeight) / fontPx;
+  let highlight = "#ffffff";
+  let walk: HTMLElement | null = el;
+  while (walk && walk !== editor) {
+    const inlineBg = walk.style.backgroundColor;
+    if (inlineBg) {
+      highlight = cssColorToHex(inlineBg);
+      break;
+    }
+    walk = walk.parentElement;
+  }
+  const block = String(document.queryCommandValue("formatBlock") || "").toLowerCase();
+  return {
+    fontSize: nearestToolbarOption(fontPx, HIGHLIGHTS_FONT_SIZES),
+    lineHeight: nearestToolbarOption(lineRatio, HIGHLIGHTS_LINE_HEIGHTS),
+    color: cssColorToHex(computed.color),
+    highlight,
+    bold: document.queryCommandState("bold"),
+    italic: document.queryCommandState("italic"),
+    underline: document.queryCommandState("underline"),
+    heading: block === "h3" || block === "h2" || block === "h1",
+  };
+}
+
 const HIGHLIGHTS_COLUMN_OPTIONS: Array<{
   cols: HighlightsColumnCount;
   label: string;
@@ -153,7 +416,7 @@ const HIGHLIGHTS_COLUMN_OPTIONS: Array<{
 ];
 
 const HIGHLIGHTS_CONTENT_CLASS =
-  "text-sm leading-relaxed text-slate-700 [&_h3]:mb-1.5 [&_h3]:break-inside-avoid [&_h3]:text-base [&_h3]:font-semibold [&_h3]:text-slate-800 [&_li]:break-inside-avoid [&_ol]:my-1.5 [&_ol]:break-inside-avoid [&_ol]:list-decimal [&_ol]:pl-5 [&_p]:mb-1.5 [&_p]:break-inside-avoid [&_ul]:my-1.5 [&_ul]:break-inside-avoid [&_ul]:list-disc [&_ul]:pl-5";
+  "text-[14px] leading-relaxed text-slate-700 [&_h3]:mb-1.5 [&_h3]:break-inside-avoid [&_h3]:font-semibold [&_h3]:text-slate-800 [&_li]:break-inside-avoid [&_ol]:my-1.5 [&_ol]:break-inside-avoid [&_ol]:list-decimal [&_ol]:pl-5 [&_p]:mb-1.5 [&_p]:break-inside-avoid [&_ul]:my-1.5 [&_ul]:break-inside-avoid [&_ul]:list-disc [&_ul]:pl-5";
 
 const HIGHLIGHTS_TOOLBAR_SELECT_CLASS =
   "h-7 rounded border border-slate-200 bg-white px-1.5 text-[11px] font-medium text-slate-700 outline-none hover:bg-sky-50";
@@ -470,6 +733,7 @@ function Panel({
   panelRef,
   headerAction,
   exportAttr,
+  hideHeaderOnExport = false,
 }: {
   label?: string;
   /** Optional period/tenure line under the title (same selected months). */
@@ -482,6 +746,8 @@ function Panel({
   headerAction?: ReactNode;
   /** Sets data-export-{exportAttr} for PDF-only layout targeting. */
   exportAttr?: string;
+  /** Hide the panel header (title / i) in PDF capture. */
+  hideHeaderOnExport?: boolean;
 }) {
   const showHeader = Boolean(label || subtitle || headerAction);
   return (
@@ -491,7 +757,10 @@ function Panel({
       className={`flex min-h-0 flex-col overflow-hidden rounded-md border border-sky-300/80 bg-white shadow-sm ${className}`}
     >
       {showHeader ? (
-        <div className="relative flex shrink-0 flex-col items-center justify-center px-3 pb-2 pt-2.5">
+        <div
+          className="relative flex shrink-0 flex-col items-center justify-center px-3 pb-2 pt-2.5"
+          {...(hideHeaderOnExport ? { "data-export-hide-header": "true" } : {})}
+        >
           {label ? (
             <p className="text-center text-[12px] font-semibold tracking-[0.08em] text-slate-800">
               <span className="inline-flex items-center justify-center">
@@ -1074,7 +1343,7 @@ const CHART_INFO: Record<string, ChartInfoTip> = {
     tenure: "All selected months",
     formula:
       "Most features: Σ usersWithFeature · Daily Brew: Σ brewCount · Mindful Minute: Σ mmCount · Stress Buster: Σ Brew.stressBustersStartCount · Chat: Σ sessionCount; top 10 by that value",
-    note: "Excludes page: home, app-open, error, dashboard, personalize.",
+    note: "Excludes page: home, app-open, error, dashboard, personalize, super-power, inclusion, jumpstart.",
   },
   personalize: {
     record: "Feature usage analytics + organisation summary",
@@ -1135,6 +1404,24 @@ export function WellbeingDashboard({
   const [highlightsEditing, setHighlightsEditing] = useState(false);
   const [highlightsColumns, setHighlightsColumns] = useState<HighlightsColumnCount>(1);
   const highlightsEditorRef = useRef<HTMLDivElement>(null);
+  const highlightsSavedRangeRef = useRef<Range | null>(null);
+  const [highlightsToolbar, setHighlightsToolbar] = useState<HighlightsToolbarState>(
+    DEFAULT_HIGHLIGHTS_TOOLBAR,
+  );
+
+  const saveHighlightsSelection = () => {
+    const editor = highlightsEditorRef.current;
+    const selection = window.getSelection();
+    if (!editor || !selection || selection.rangeCount === 0) return;
+    const range = selection.getRangeAt(0);
+    if (
+      editor === range.commonAncestorContainer ||
+      editor.contains(range.commonAncestorContainer)
+    ) {
+      highlightsSavedRangeRef.current = range.cloneRange();
+      setHighlightsToolbar(readHighlightsToolbar(editor, range));
+    }
+  };
 
   const selectedMonths = useMemo(() => [...months].map(Number).sort((a, b) => a - b), [months]);
 
@@ -1169,8 +1456,28 @@ export function WellbeingDashboard({
     const { html } = unwrapHighlightsColumns(highlightsHtml);
     el.innerHTML = html || "";
     el.focus();
+    setHighlightsToolbar(readHighlightsToolbar(el, null));
     // Only seed the editor when entering edit mode.
     // eslint-disable-next-line react-hooks/exhaustive-deps -- intentional: seed once per edit session
+  }, [highlightsEditing]);
+
+  useEffect(() => {
+    if (!highlightsEditing) return;
+    const onSelectionChange = () => {
+      const editor = highlightsEditorRef.current;
+      const selection = window.getSelection();
+      if (!editor || !selection || selection.rangeCount === 0) return;
+      const range = selection.getRangeAt(0);
+      if (
+        editor === range.commonAncestorContainer ||
+        editor.contains(range.commonAncestorContainer)
+      ) {
+        highlightsSavedRangeRef.current = range.cloneRange();
+        setHighlightsToolbar(readHighlightsToolbar(editor, range));
+      }
+    };
+    document.addEventListener("selectionchange", onSelectionChange);
+    return () => document.removeEventListener("selectionchange", onSelectionChange);
   }, [highlightsEditing]);
 
   const saveHighlights = () => {
@@ -1322,12 +1629,23 @@ export function WellbeingDashboard({
       "error",
       "dashboard",
       "personalize",
+      "super-power",
+      "inclusion",
+      "jumpstart",
     ]);
     const byPage = new Map<string, { label: string; users: number; views: number }>();
     for (const row of featureRows) {
       if (row.year !== year || !topFeatureMonths.has(row.month)) continue;
       const pageKey = String(row.page || "").toLowerCase();
-      if (EXCLUDED_TOP_FEATURE_PAGES.has(pageKey) || pageKey.startsWith("error")) continue;
+      if (
+        EXCLUDED_TOP_FEATURE_PAGES.has(pageKey) ||
+        pageKey.startsWith("error") ||
+        pageKey.startsWith("super-power") ||
+        pageKey.startsWith("inclusion") ||
+        pageKey.startsWith("jumpstart")
+      ) {
+        continue;
+      }
       const normalized = normalizeFeaturePage(row.page);
       const page = normalized.page;
       const label = normalized.label || row.label;
@@ -1584,17 +1902,23 @@ export function WellbeingDashboard({
 
   const handleExportDashboard = useCallback(async () => {
     if (!dashboardExportRef.current || exportingDashboard) return;
-    setExportingDashboard(true);
+    // Flush so Type 3 switches to 4 export columns before the first capture.
+    flushSync(() => {
+      setExportingDashboard(true);
+    });
 
     // Fixed 16:9 capture + page — Type 3 fits all bars inside this size (no page growth).
-    const exportWidth = 1920;
-    const exportHeight = 1080;
-    // Higher density keeps text/bars sharp when the PNG is placed on a large landscape page.
-    const pixelRatio = 3;
+    // Keep density modest: Type 3 captures 3 pages; 3× @ 1920 was OOM-killing the Chrome tab.
+    const exportWidth = 1600;
+    const exportHeight = 900;
+    const isType3Likely = Boolean(
+      dashboardExportRef.current?.querySelector("[data-export-dept-wi], [data-export-location-wi]"),
+    );
+    const pixelRatio = isType3Likely ? 1.25 : 2;
     const pageWmm = 338.67;
     const pageHmm = 190.5;
 
-    // Wait for Type 3 to re-render with 4 export columns before measuring/capturing.
+    // Wait for layout after the flushed Type 3 column switch.
     await new Promise<void>((resolve) => {
       requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
     });
@@ -1651,6 +1975,11 @@ export function WellbeingDashboard({
       node.style.boxSizing = "border-box";
       node.style.overflow = "hidden";
       node.style.padding = "12px";
+
+      node.querySelectorAll<HTMLElement>("[data-export-hide-header]").forEach((header) => {
+        remember(header);
+        header.style.display = "none";
+      });
 
       // PDF-only layout:
       // - MAU + Top Features bottoms align with Effectiveness (middle stack height)
@@ -1883,7 +2212,7 @@ export function WellbeingDashboard({
             remember(label);
             label.style.fontSize = `${fontPx}px`;
             label.style.fontWeight = "700";
-            label.style.webkitFontSmoothing = "antialiased";
+            label.style.setProperty("-webkit-font-smoothing", "antialiased");
             label.style.textRendering = "geometricPrecision";
             if (label.getAttribute("data-export-wi-bar-label") === "true") {
               label.style.maxWidth = "58%";
@@ -1891,18 +2220,24 @@ export function WellbeingDashboard({
           });
       };
 
-      const captureNodeToPng = async () => {
+      // Sanitize once — not on every Type 3 page (that was multiplying work + memory).
+      sanitizeLiveTreeColorsForExport(node, remember);
+
+      const captureNodeToJpeg = async () => {
         await new Promise<void>((resolve) => {
           requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
         });
-        const dataUrl = await toPng(node, {
+        // JPEG + no second canvas copy — Type 3 does 3 pages; PNG@3x was OOM-killing Chrome.
+        return toJpeg(node, {
           cacheBust: true,
           pixelRatio,
+          quality: 0.82,
           backgroundColor: "#f8fafc",
-          canvasWidth: exportWidth * pixelRatio,
-          canvasHeight: exportHeight * pixelRatio,
+          canvasWidth: Math.round(exportWidth * pixelRatio),
+          canvasHeight: Math.round(exportHeight * pixelRatio),
           width: exportWidth,
           height: exportHeight,
+          skipFonts: true,
           style: {
             width: `${exportWidth}px`,
             maxWidth: `${exportWidth}px`,
@@ -1915,29 +2250,12 @@ export function WellbeingDashboard({
             return el.getAttribute("data-export-ignore") !== "true";
           },
         });
-        const img = new Image();
-        await new Promise<void>((resolve, reject) => {
-          img.onload = () => resolve();
-          img.onerror = () => reject(new Error("Failed to load export image"));
-          img.src = dataUrl;
-        });
-        const outW = exportWidth * pixelRatio;
-        const outH = exportHeight * pixelRatio;
-        const canvas = document.createElement("canvas");
-        canvas.width = outW;
-        canvas.height = outH;
-        const ctx = canvas.getContext("2d");
-        if (!ctx) throw new Error("Could not create export canvas");
-        ctx.imageSmoothingEnabled = true;
-        ctx.imageSmoothingQuality = "high";
-        ctx.fillStyle = "#f8fafc";
-        ctx.fillRect(0, 0, outW, outH);
-        const fitScale = Math.min(outW / img.width, outH / img.height);
-        const drawW = img.width * fitScale;
-        const drawH = img.height * fitScale;
-        ctx.drawImage(img, (outW - drawW) / 2, (outH - drawH) / 2, drawW, drawH);
-        return canvas.toDataURL("image/png");
       };
+
+      const yieldToBrowser = () =>
+        new Promise<void>((resolve) => {
+          window.setTimeout(() => resolve(), 80);
+        });
 
       try {
         await new Promise<void>((resolve) => {
@@ -1957,7 +2275,7 @@ export function WellbeingDashboard({
           orientation: "landscape",
           unit: "mm",
           format: [pageWmm, pageHmm],
-          compress: false,
+          compress: true,
         });
 
         if (isType3Export) {
@@ -1997,12 +2315,13 @@ export function WellbeingDashboard({
               applyType3BarLayout(show);
             }
 
-            const pageDataUrl = await captureNodeToPng();
+            const pageDataUrl = await captureNodeToJpeg();
             if (pageIdx > 0) pdf.addPage([pageWmm, pageHmm], "landscape");
-            pdf.addImage(pageDataUrl, "PNG", 0, 0, pageWmm, pageHmm, undefined, "NONE");
+            pdf.addImage(pageDataUrl, "JPEG", 0, 0, pageWmm, pageHmm, undefined, "FAST");
 
             if (hide) hide.style.display = "flex";
             if (show) show.style.display = "flex";
+            await yieldToBrowser();
           }
 
           // Page 3: Highlights full page
@@ -2027,9 +2346,10 @@ export function WellbeingDashboard({
               panel.style.overflow = "hidden";
             });
 
-            const highlightsPageUrl = await captureNodeToPng();
+            await yieldToBrowser();
+            const highlightsPageUrl = await captureNodeToJpeg();
             pdf.addPage([pageWmm, pageHmm], "landscape");
-            pdf.addImage(highlightsPageUrl, "PNG", 0, 0, pageWmm, pageHmm, undefined, "NONE");
+            pdf.addImage(highlightsPageUrl, "JPEG", 0, 0, pageWmm, pageHmm, undefined, "FAST");
 
             if (mainRow) mainRow.style.display = "grid";
             if (leftCol) leftCol.style.display = "flex";
@@ -2037,8 +2357,8 @@ export function WellbeingDashboard({
             bottomRow.style.display = "none";
           }
         } else {
-          const pageDataUrl = await captureNodeToPng();
-          pdf.addImage(pageDataUrl, "PNG", 0, 0, pageWmm, pageHmm, undefined, "NONE");
+          const pageDataUrl = await captureNodeToJpeg();
+          pdf.addImage(pageDataUrl, "JPEG", 0, 0, pageWmm, pageHmm, undefined, "FAST");
         }
 
         const stamp = new Date().toISOString().slice(0, 10);
@@ -2052,6 +2372,8 @@ export function WellbeingDashboard({
       }
     } catch (e) {
       console.error("Wellbeing Dashboard export failed:", e);
+      const message = e instanceof Error ? e.message : String(e);
+      window.alert(`Wellbeing Dashboard export failed: ${message}`);
     } finally {
       node.style.width = prev.width;
       node.style.maxWidth = prev.maxWidth;
@@ -2535,6 +2857,7 @@ export function WellbeingDashboard({
               info={CHART_INFO.highlights}
               className="min-h-[7rem] w-full"
               exportAttr="bottom-panel"
+              hideHeaderOnExport
               headerAction={
                 !highlightsEditing ? (
                   <div data-export-ignore="true">
@@ -2557,40 +2880,56 @@ export function WellbeingDashboard({
                     className="flex flex-wrap items-center gap-1.5 rounded-md border border-slate-200 bg-slate-50 p-1.5"
                     data-export-ignore="true"
                   >
-                    {HIGHLIGHTS_FORMAT_ACTIONS.map((action) => (
-                      <button
-                        key={action.title}
-                        type="button"
-                        title={action.title}
-                        className={`rounded border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-sky-50 ${
-                          action.label === "B"
-                            ? "font-bold"
-                            : action.label === "I"
-                              ? "italic"
-                              : action.label === "U"
-                                ? "underline"
-                                : ""
-                        }`}
-                        onMouseDown={(e) => {
-                          e.preventDefault();
-                          highlightsEditorRef.current?.focus();
-                          action.run();
-                        }}
-                      >
-                        {action.label}
-                      </button>
-                    ))}
+                    {HIGHLIGHTS_FORMAT_ACTIONS.map((action) => {
+                      const pressed =
+                        (action.label === "B" && highlightsToolbar.bold) ||
+                        (action.label === "I" && highlightsToolbar.italic) ||
+                        (action.label === "U" && highlightsToolbar.underline) ||
+                        (action.label === "H" && highlightsToolbar.heading);
+                      return (
+                        <button
+                          key={action.title}
+                          type="button"
+                          title={action.title}
+                          aria-pressed={pressed}
+                          className={`rounded border px-2 py-1 text-[11px] font-semibold hover:bg-sky-50 ${
+                            pressed
+                              ? "border-sky-400 bg-sky-100 text-sky-800"
+                              : "border-slate-200 bg-white text-slate-700"
+                          } ${
+                            action.label === "B"
+                              ? "font-bold"
+                              : action.label === "I"
+                                ? "italic"
+                                : action.label === "U"
+                                  ? "underline"
+                                  : ""
+                          }`}
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            highlightsEditorRef.current?.focus();
+                            action.run();
+                            saveHighlightsSelection();
+                          }}
+                        >
+                          {action.label}
+                        </button>
+                      );
+                    })}
                     <label className="inline-flex items-center gap-1 text-[10px] font-medium text-slate-600">
                       Color
                       <input
                         type="color"
-                        defaultValue="#334155"
+                        value={highlightsToolbar.color}
                         title="Font color"
                         className="h-7 w-8 cursor-pointer rounded border border-slate-200 bg-white p-0.5"
                         onMouseDown={(e) => e.preventDefault()}
                         onChange={(e) => {
+                          const value = e.target.value;
                           highlightsEditorRef.current?.focus();
-                          runHighlightsFormat("foreColor", e.target.value);
+                          runHighlightsFormat("foreColor", value);
+                          setHighlightsToolbar((prev) => ({ ...prev, color: value }));
+                          saveHighlightsSelection();
                         }}
                       />
                     </label>
@@ -2598,15 +2937,18 @@ export function WellbeingDashboard({
                       Highlight
                       <input
                         type="color"
-                        defaultValue="#fef08a"
+                        value={highlightsToolbar.highlight}
                         title="Highlight color"
                         className="h-7 w-8 cursor-pointer rounded border border-slate-200 bg-white p-0.5"
                         onMouseDown={(e) => e.preventDefault()}
                         onChange={(e) => {
+                          const value = e.target.value;
                           highlightsEditorRef.current?.focus();
-                          if (!document.execCommand("hiliteColor", false, e.target.value)) {
-                            runHighlightsFormat("backColor", e.target.value);
+                          if (!document.execCommand("hiliteColor", false, value)) {
+                            runHighlightsFormat("backColor", value);
                           }
+                          setHighlightsToolbar((prev) => ({ ...prev, highlight: value }));
+                          saveHighlightsSelection();
                         }}
                       />
                     </label>
@@ -2614,20 +2956,21 @@ export function WellbeingDashboard({
                       Size
                       <select
                         className={HIGHLIGHTS_TOOLBAR_SELECT_CLASS}
-                        defaultValue=""
+                        value={highlightsToolbar.fontSize}
                         title="Font size"
-                        onMouseDown={(e) => e.stopPropagation()}
+                        onMouseDown={() => saveHighlightsSelection()}
                         onChange={(e) => {
                           const value = e.target.value;
                           if (!value) return;
-                          highlightsEditorRef.current?.focus();
-                          applyHighlightsInlineStyle({ fontSize: value });
-                          e.target.value = "";
+                          applyHighlightsFontSize(
+                            highlightsEditorRef.current,
+                            value,
+                            highlightsSavedRangeRef.current,
+                          );
+                          setHighlightsToolbar((prev) => ({ ...prev, fontSize: value }));
+                          saveHighlightsSelection();
                         }}
                       >
-                        <option value="" disabled>
-                          Size
-                        </option>
                         {HIGHLIGHTS_FONT_SIZES.map((opt) => (
                           <option key={opt.value} value={opt.value}>
                             {opt.label}px
@@ -2639,20 +2982,21 @@ export function WellbeingDashboard({
                       Line
                       <select
                         className={HIGHLIGHTS_TOOLBAR_SELECT_CLASS}
-                        defaultValue=""
+                        value={highlightsToolbar.lineHeight}
                         title="Line height"
-                        onMouseDown={(e) => e.stopPropagation()}
+                        onMouseDown={() => saveHighlightsSelection()}
                         onChange={(e) => {
                           const value = e.target.value;
                           if (!value) return;
-                          highlightsEditorRef.current?.focus();
-                          applyHighlightsInlineStyle({ lineHeight: value });
-                          e.target.value = "";
+                          applyHighlightsInlineStyle(
+                            highlightsEditorRef.current,
+                            { "line-height": value },
+                            highlightsSavedRangeRef.current,
+                          );
+                          setHighlightsToolbar((prev) => ({ ...prev, lineHeight: value }));
+                          saveHighlightsSelection();
                         }}
                       >
-                        <option value="" disabled>
-                          Line height
-                        </option>
                         {HIGHLIGHTS_LINE_HEIGHTS.map((opt) => (
                           <option key={opt.value} value={opt.value}>
                             {opt.label}
@@ -2692,6 +3036,8 @@ export function WellbeingDashboard({
                     aria-multiline="true"
                     aria-label="Highlights editor"
                     className={`min-h-[8rem] flex-1 overflow-y-auto rounded-md border border-slate-200 px-3 py-2 text-slate-800 outline-none focus:border-sky-400 focus:ring-2 focus:ring-sky-200 empty:before:pointer-events-none empty:before:text-slate-400 empty:before:content-[attr(data-placeholder)] ${HIGHLIGHTS_CONTENT_CLASS}`}
+                    onMouseUp={saveHighlightsSelection}
+                    onKeyUp={saveHighlightsSelection}
                     style={
                       highlightsColumns > 1
                         ? {
