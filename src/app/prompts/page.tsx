@@ -51,6 +51,7 @@ const CATEGORY_OPTIONS = [
   { label: "Transformation", value: "transformation" },
   { label: "Quick Joy Level", value: "quick-jl" },
   { label: "Make Today Great", value: "today-great" },
+  { label: "Make Today Great AI Lab", value: "today-great-ai-lab" },
   { label: "Monday Insights", value: "monday-insights" },
   { label: "Daily Suggestions", value: "daily-suggestions" },
   { label: "Empathetic AI Lab", value: "empathetic-ai-lab" },
