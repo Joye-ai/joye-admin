@@ -843,6 +843,7 @@ export default function WellbeingAnalyticsPage() {
     Array<{ year: number; month: number; activeUsers: number }>
   >([]);
   const [chatMonthlyRows, setChatMonthlyRows] = useState<ChatMonthlyRow[]>([]);
+  const [safetySituationRows, setSafetySituationRows] = useState<ChatMonthlyRow[]>([]);
   const [hasLoaded, setHasLoaded] = useState(false);
   const [tenantBatchProgress, setTenantBatchProgress] = useState<{
     current: number;
@@ -987,6 +988,7 @@ export default function WellbeingAnalyticsPage() {
     setOrgPeriodSummaryRows([]);
     setMauMonthlyRows([]);
     setChatMonthlyRows([]);
+    setSafetySituationRows([]);
     setHasLoaded(false);
     if (platform) fetchOrganisations(platform);
   }, [platform]);
@@ -1238,6 +1240,19 @@ export default function WellbeingAnalyticsPage() {
     return featureUsageRows.filter((row) => row.year === yearNum && selected.has(row.month));
   }, [featureUsageRows, months, year]);
 
+  /** Emotional tables show selected months only; dashboard Type 4 trends keep 6-month lookback. */
+  const driverTableRows = useMemo(() => {
+    const selected = new Set(months.map(Number));
+    const yearNum = Number(year) || currentYear;
+    return driverRows.filter((row) => row.year === yearNum && selected.has(row.month));
+  }, [driverRows, months, year]);
+
+  const categoryTableRows = useMemo(() => {
+    const selected = new Set(months.map(Number));
+    const yearNum = Number(year) || currentYear;
+    return categoryRows.filter((row) => row.year === yearNum && selected.has(row.month));
+  }, [categoryRows, months, year]);
+
   const wellbeingTableTotals = useMemo(() => computeWellbeingTableTotals(tableRows), [tableRows]);
 
   const departmentTableTotals = useMemo(
@@ -1251,21 +1266,21 @@ export default function WellbeingAnalyticsPage() {
   );
 
   const driverTableTotals = useMemo(() => {
-    if (!driverRows.length) return null;
+    if (!driverTableRows.length) return null;
     const drivers: Record<string, { avgScore: number | null; usersWithData: number }> = {};
     for (const key of DRIVER_ORDER) {
       // Weighted avg = Σ(avgScore × usersWithData) / Σ(usersWithData)
       // Same method as Brew total and 4-category Total.
+      // Weighted avg: ((s1×n1)+(s2×n2)+…) ÷ (n1+n2+…) — not a plain mean of scores.
       let scoreWeighted = 0;
       let usersWithData = 0;
-      for (const row of driverRows) {
+      for (const row of driverTableRows) {
         const metric = row.drivers[key];
         if (!metric) continue;
-        const count = metric.usersWithData || 0;
+        const count = Number(metric.usersWithData) || 0;
+        if (metric.avgScore == null || count <= 0) continue;
+        scoreWeighted += metric.avgScore * count;
         usersWithData += count;
-        if (metric.avgScore != null && count > 0) {
-          scoreWeighted += metric.avgScore * count;
-        }
       }
       drivers[key] = {
         avgScore: usersWithData > 0 ? Number((scoreWeighted / usersWithData).toFixed(2)) : null,
@@ -1273,16 +1288,16 @@ export default function WellbeingAnalyticsPage() {
       };
     }
     const orgUsersByTid = new Map<string, number>();
-    for (const row of driverRows) {
+    for (const row of driverTableRows) {
       orgUsersByTid.set(row.tId, Math.max(orgUsersByTid.get(row.tId) || 0, row.userCount || 0));
     }
     let orgUsers = 0;
     for (const count of orgUsersByTid.values()) orgUsers += count;
     return { drivers, orgUsers };
-  }, [driverRows]);
+  }, [driverTableRows]);
 
   const categoryTableTotals = useMemo(() => {
-    if (!categoryRows.length) return null;
+    if (!categoryTableRows.length) return null;
     const categories: Record<
       string,
       {
@@ -1295,18 +1310,18 @@ export default function WellbeingAnalyticsPage() {
     for (const key of CATEGORY_ORDER) {
       // Weighted avg = Σ(avgScore × usersWithData) / Σ(usersWithData)
       // Same method as Brew total: Σ(Brew × Brew Count) / Σ(Brew Count).
+      // Weighted avg: ((s1×n1)+(s2×n2)+…) ÷ (n1+n2+…) — not a plain mean of scores.
       let scoreWeighted = 0;
       let usersWithData = 0;
       let atOrAbove = 0;
-      for (const row of categoryRows) {
+      for (const row of categoryTableRows) {
         const metric = row.categories[key];
         if (!metric) continue;
-        const count = metric.usersWithData || 0;
+        const count = Number(metric.usersWithData) || 0;
+        if (metric.avgScore == null || count <= 0) continue;
+        scoreWeighted += metric.avgScore * count;
         usersWithData += count;
         atOrAbove += metric.usersAtOrAboveThreshold || 0;
-        if (metric.avgScore != null && count > 0) {
-          scoreWeighted += metric.avgScore * count;
-        }
       }
       categories[key] = {
         avgScore: usersWithData > 0 ? Number((scoreWeighted / usersWithData).toFixed(2)) : null,
@@ -1317,17 +1332,17 @@ export default function WellbeingAnalyticsPage() {
       };
     }
     const orgUsersByTid = new Map<string, number>();
-    for (const row of categoryRows) {
+    for (const row of categoryTableRows) {
       orgUsersByTid.set(row.tId, Math.max(orgUsersByTid.get(row.tId) || 0, row.userCount || 0));
     }
     let orgUsers = 0;
     for (const count of orgUsersByTid.values()) orgUsers += count;
     return { categories, orgUsers };
-  }, [categoryRows]);
+  }, [categoryTableRows]);
 
   const getWellbeingMonthlyExcelPayload = useCallback((): WellbeingMonthlyExcelInput => {
     const stamp = new Date().toISOString().slice(0, 10);
-    const hasEmotionalHealth = driverRows.length > 0 || categoryRows.length > 0;
+    const hasEmotionalHealth = driverTableRows.length > 0 || categoryTableRows.length > 0;
     return {
       fileName: `org-monthly-${platform || "export"}-${year || currentYear}-${stamp}.xlsx`,
       rows: tableRows.map((row) => ({
@@ -1341,7 +1356,7 @@ export default function WellbeingAnalyticsPage() {
         ? {
             driverKeys: DRIVER_ORDER,
             driverTitles: DRIVER_TITLES,
-            driverRows: driverRows.map((row) => ({
+            driverRows: driverTableRows.map((row) => ({
               platformKey: row.platformKey,
               orgName: row.orgName,
               tId: row.tId,
@@ -1360,7 +1375,7 @@ export default function WellbeingAnalyticsPage() {
             driverTotals: driverTableTotals,
             categoryKeys: CATEGORY_ORDER,
             categoryTitles: CATEGORY_TITLES,
-            categoryRows: categoryRows.map((row) => ({
+            categoryRows: categoryTableRows.map((row) => ({
               platformKey: row.platformKey,
               orgName: row.orgName,
               tId: row.tId,
@@ -1387,9 +1402,9 @@ export default function WellbeingAnalyticsPage() {
     year,
     tableRows,
     wellbeingTableTotals,
-    driverRows,
+    driverTableRows,
     driverTableTotals,
-    categoryRows,
+    categoryTableRows,
     categoryTableTotals,
   ]);
 
@@ -1437,13 +1452,13 @@ export default function WellbeingAnalyticsPage() {
   }, [featureUsageTableRows]);
 
   /** Pivot chat sessions: month rows × chat-type columns. */
-  const chatMonthlyPivot = useMemo(() => {
+  const pivotChatMonthly = useCallback((rows: ChatMonthlyRow[]) => {
     const typeSet = new Set<string>();
     const monthMap = new Map<
       string,
       { year: number; month: number; label: string; byType: Record<string, ChatMonthlyRow> }
     >();
-    for (const row of chatMonthlyRows) {
+    for (const row of rows) {
       const type = String(row.type || "unknown");
       typeSet.add(type);
       const key = `${row.year}-${String(row.month).padStart(2, "0")}`;
@@ -1460,7 +1475,17 @@ export default function WellbeingAnalyticsPage() {
       types: [...typeSet].sort((a, b) => a.localeCompare(b)),
       months: [...monthMap.values()].sort((a, b) => a.year - b.year || a.month - b.month),
     };
-  }, [chatMonthlyRows]);
+  }, []);
+
+  const chatMonthlyPivot = useMemo(
+    () => pivotChatMonthly(chatMonthlyRows),
+    [chatMonthlyRows, pivotChatMonthly],
+  );
+
+  const safetySituationPivot = useMemo(
+    () => pivotChatMonthly(safetySituationRows),
+    [safetySituationRows, pivotChatMonthly],
+  );
 
   const summaryTotalsRow = useMemo(() => {
     if (!orgSummaryRows.length) return null;
@@ -1545,6 +1570,7 @@ export default function WellbeingAnalyticsPage() {
     setOrgPeriodSummaryRows([]);
     setMauMonthlyRows([]);
     setChatMonthlyRows([]);
+    setSafetySituationRows([]);
     setHasLoaded(true);
 
     const batches = chunk(selectedOrgs, TENANT_BATCH_SIZE);
@@ -1559,6 +1585,7 @@ export default function WellbeingAnalyticsPage() {
     const allOrgPeriodSummary: OrgSummaryResult[] = [];
     const allMauMonthly = new Map<string, number>();
     const allChatMonthly: ChatMonthlyRow[] = [];
+    const allSafetySituation: ChatMonthlyRow[] = [];
     const selectedMonths = months.map(Number).sort((a, b) => a - b);
     const yearNum = Number(year) || currentYear;
     // Dashboard charts need up to 6 months ending at the selected month (incl. prior year).
@@ -1647,13 +1674,6 @@ export default function WellbeingAnalyticsPage() {
           ...(departments.length ? { departments } : {}),
           ...(officeLocations.length ? { officeLocations } : {}),
         };
-        const payloadBase = {
-          platformKey: platform,
-          tIds,
-          year: yearNum,
-          months: selectedMonths,
-          ...attributeFilters,
-        };
 
         const wellbeingRequests = wellbeingLookbackByYear.map((slot) =>
           post<WellbeingAnalyticsResponse>("/admin/wellbeing-analytics", {
@@ -1676,6 +1696,17 @@ export default function WellbeingAnalyticsPage() {
           }),
         );
 
+        // Same 6-month lookback as wellbeing — Type 4 risk/driver trend lines need prior months.
+        const emotionalLookbackRequests = wellbeingLookbackByYear.map((slot) =>
+          post<EmotionalDriverAnalyticsResponse>("/admin/emotional-drivers-analytics", {
+            platformKey: platform,
+            tIds,
+            year: slot.year,
+            months: slot.months,
+            ...attributeFilters,
+          }),
+        );
+
         const periodWiPayload = {
           platformKey: platform,
           tIds,
@@ -1686,14 +1717,14 @@ export default function WellbeingAnalyticsPage() {
 
         const requests: [
           Promise<WellbeingAnalyticsResponse[]>,
-          Promise<EmotionalDriverAnalyticsResponse>,
+          Promise<EmotionalDriverAnalyticsResponse[]>,
           Promise<FeatureUsageAnalyticsResponse[]>,
           Promise<WellbeingAnalyticsResponse>,
           Promise<WellbeingAnalyticsResponse>,
           Promise<PersonalizationAnalyticsResponse>,
         ] = [
           Promise.all(wellbeingRequests),
-          post<EmotionalDriverAnalyticsResponse>("/admin/emotional-drivers-analytics", payloadBase),
+          Promise.all(emotionalLookbackRequests),
           Promise.all(featureUsageRequests),
           post<WellbeingAnalyticsResponse>("/admin/wellbeing-analytics", {
             ...periodWiPayload,
@@ -1725,14 +1756,29 @@ export default function WellbeingAnalyticsPage() {
           }),
         );
 
-        const [coreResults, chatResults] = await Promise.all([
+        const safetySituationPromises = batch.map((org) =>
+          post<ChatMonthlyResponse>("/admin/chat-monthly-consumption", {
+            platform,
+            organizationId: org._id,
+            startDate: chatStartDate,
+            endDate: chatEndDate,
+            safetySituation: true,
+            ...attributeFilters,
+          }).catch((err) => {
+            console.error(`Safety situation monthly failed for ${org.name}:`, err);
+            return null;
+          }),
+        );
+
+        const [coreResults, chatResults, safetyResults] = await Promise.all([
           Promise.all(requests),
           Promise.all(chatMonthlyPromises),
+          Promise.all(safetySituationPromises),
         ]);
 
         const [
           wellbeingResponses,
-          driversResponse,
+          emotionalResponses,
           featureUsageResponses,
           departmentWiResponse,
           locationWiResponse,
@@ -1744,14 +1790,19 @@ export default function WellbeingAnalyticsPage() {
         }
         allDepartmentRecords.push(...(departmentWiResponse?.records || []));
         allLocationRecords.push(...(locationWiResponse?.records || []));
-        allDriverRecords.push(...(driversResponse?.records || []));
-        allCategoryRecords.push(...(driversResponse?.categoryRecords || []));
+        for (const driversResponse of emotionalResponses) {
+          allDriverRecords.push(...(driversResponse?.records || []));
+          allCategoryRecords.push(...(driversResponse?.categoryRecords || []));
+        }
         for (const featureUsageResponse of featureUsageResponses) {
           allFeatureUsageRecords.push(...(featureUsageResponse?.records || []));
         }
         allPersonalizationRecords.push(...(personalizationResponse?.records || []));
         for (const chatRes of chatResults) {
           allChatMonthly.push(...(chatRes?.records || []));
+        }
+        for (const safetyRes of safetyResults) {
+          allSafetySituation.push(...(safetyRes?.records || []));
         }
 
         completedTenants += batch.length;
@@ -1767,6 +1818,7 @@ export default function WellbeingAnalyticsPage() {
         setFeatureUsageRows(mapFeatureUsageRecords(allFeatureUsageRecords));
         setPersonalizationRows(mapPersonalizationRecords(allPersonalizationRecords));
         setChatMonthlyRows(mergeChatMonthlyRows(allChatMonthly));
+        setSafetySituationRows(mergeChatMonthlyRows(allSafetySituation));
 
         // MAU: Period + Lifetime in parallel (mauLite is light enough). Chart is 1 request per
         // lookback year (all months in that year) instead of 6 sequential month calls.
@@ -1931,6 +1983,7 @@ export default function WellbeingAnalyticsPage() {
         setOrgPeriodSummaryRows([]);
         setMauMonthlyRows([]);
         setChatMonthlyRows([]);
+        setSafetySituationRows([]);
         setHasLoaded(false);
       }
     } finally {
@@ -2816,7 +2869,7 @@ export default function WellbeingAnalyticsPage() {
                       ))}
                       <th className="px-3 py-1" />
                     </tr>
-                    {driverTableTotals && driverRows.length > 0 && (
+                    {driverTableTotals && driverTableRows.length > 0 && (
                       <tr className="border-y-2 border-[#1f00a3]/40 bg-[#1f00a3]/12">
                         <th className="whitespace-nowrap px-3 py-2.5 text-left text-sm font-bold text-[#1f00a3]">
                           —
@@ -2854,7 +2907,7 @@ export default function WellbeingAnalyticsPage() {
                     )}
                   </thead>
                   <tbody className="bg-white divide-y divide-gray-100">
-                    {driverRows.length === 0 ? (
+                    {driverTableRows.length === 0 ? (
                       <tr>
                         <td
                           colSpan={4 + DRIVER_ORDER.length * 2 + 1}
@@ -2865,7 +2918,7 @@ export default function WellbeingAnalyticsPage() {
                       </tr>
                     ) : (
                       <>
-                        {driverRows.map((row, index) => (
+                        {driverTableRows.map((row, index) => (
                           <tr
                             key={row.id}
                             className={index % 2 === 0 ? "bg-white" : "bg-gray-50/80"}
@@ -2976,7 +3029,7 @@ export default function WellbeingAnalyticsPage() {
                       ))}
                       <th className="px-3 py-1" />
                     </tr>
-                    {categoryTableTotals && categoryRows.length > 0 && (
+                    {categoryTableTotals && categoryTableRows.length > 0 && (
                       <tr className="border-y-2 border-[#1f00a3]/40 bg-[#1f00a3]/12">
                         <th className="whitespace-nowrap px-3 py-2.5 text-left text-sm font-bold text-[#1f00a3]">
                           —
@@ -3022,7 +3075,7 @@ export default function WellbeingAnalyticsPage() {
                     )}
                   </thead>
                   <tbody className="bg-white divide-y divide-gray-100">
-                    {categoryRows.length === 0 ? (
+                    {categoryTableRows.length === 0 ? (
                       <tr>
                         <td
                           colSpan={4 + CATEGORY_ORDER.length * 4 + 1}
@@ -3033,7 +3086,7 @@ export default function WellbeingAnalyticsPage() {
                       </tr>
                     ) : (
                       <>
-                        {categoryRows.map((row, index) => (
+                        {categoryTableRows.map((row, index) => (
                           <tr
                             key={row.id}
                             className={index % 2 === 0 ? "bg-white" : "bg-gray-50/80"}
@@ -3292,6 +3345,91 @@ export default function WellbeingAnalyticsPage() {
                             </td>
                             <td className="whitespace-nowrap px-3 py-2 text-right font-semibold text-gray-900">
                               {formatCount(monthTokens)}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        )}
+
+        {hasLoaded && (
+          <Card>
+            <CardHeader>
+              <CardTitle>Safety Counter Clicked</CardTitle>
+            </CardHeader>
+            <CardContent>
+              <p className="mb-3 text-xs text-gray-500">
+                Chat sessions ended with a safety pause (`User_Chat_session.safetySituation = true`)
+                for the selected tenants and months. Counts are the times the safety counter / pause
+                was triggered, by chat type. Hover a cell for unique users.
+              </p>
+              {safetySituationPivot.months.length === 0 ? (
+                <p className="py-8 text-center text-sm text-gray-500">
+                  No safety situation sessions for this selection
+                </p>
+              ) : (
+                <div className="overflow-x-auto max-h-[28rem]">
+                  <table className="min-w-full divide-y divide-gray-200 text-sm">
+                    <thead className="sticky top-0 z-10 bg-gray-50">
+                      <tr>
+                        <th className="whitespace-nowrap px-3 py-2 text-left text-xs font-semibold text-gray-700">
+                          Month
+                        </th>
+                        {safetySituationPivot.types.map((type) => (
+                          <th
+                            key={type}
+                            className="whitespace-nowrap px-3 py-2 text-right text-xs font-semibold text-gray-700"
+                          >
+                            {CHAT_TYPE_LABELS[type] || type}
+                          </th>
+                        ))}
+                        <th className="whitespace-nowrap px-3 py-2 text-right text-xs font-semibold text-gray-700">
+                          Total Triggers
+                        </th>
+                        <th className="whitespace-nowrap px-3 py-2 text-right text-xs font-semibold text-gray-700">
+                          Unique Users
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-100 bg-white">
+                      {safetySituationPivot.months.map((m) => {
+                        let monthTriggers = 0;
+                        let monthUsers = 0;
+                        return (
+                          <tr key={`safety-${m.label}`} className="hover:bg-gray-50/80">
+                            <td className="whitespace-nowrap px-3 py-2 font-medium text-gray-900">
+                              {m.label}
+                            </td>
+                            {safetySituationPivot.types.map((type) => {
+                              const cell = m.byType[type];
+                              const triggers = cell?.sessionCount || 0;
+                              const users = cell?.uniqueUsers || 0;
+                              monthTriggers += triggers;
+                              monthUsers += users;
+                              return (
+                                <td
+                                  key={type}
+                                  className="whitespace-nowrap px-3 py-2 text-right text-gray-800"
+                                  title={
+                                    cell
+                                      ? `Triggers: ${triggers.toLocaleString()}\nUsers: ${users.toLocaleString()}\nTurns: ${(cell.totalTurns || 0).toLocaleString()}`
+                                      : undefined
+                                  }
+                                >
+                                  {formatCount(triggers)}
+                                </td>
+                              );
+                            })}
+                            <td className="whitespace-nowrap px-3 py-2 text-right font-semibold text-gray-900">
+                              {formatCount(monthTriggers)}
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-2 text-right font-semibold text-gray-900">
+                              {formatCount(monthUsers)}
                             </td>
                           </tr>
                         );
