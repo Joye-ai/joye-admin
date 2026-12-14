@@ -546,6 +546,28 @@ function avg(values: number[]): number | null {
   return Number((values.reduce((a, b) => a + b, 0) / values.length).toFixed(1));
 }
 
+/**
+ * Count-weighted average: Σ(score × users) ÷ Σ(users).
+ * Example: ((9.73×932) + (6.01×1832)) ÷ (932+1832) ≈ 7.26
+ * (Not a plain mean of scores, and not Σ(score×users) without dividing.)
+ */
+function weightedAverageScore(
+  parts: Array<{ score: number | null | undefined; users: number | null | undefined }>,
+  digits = 1,
+): number | null {
+  let weightedSum = 0;
+  let usersSum = 0;
+  for (const part of parts) {
+    const score = part.score == null ? NaN : Number(part.score);
+    const users = Number(part.users) || 0;
+    if (!Number.isFinite(score) || users <= 0) continue;
+    weightedSum += score * users;
+    usersSum += users;
+  }
+  if (usersSum <= 0) return null;
+  return Number((weightedSum / usersSum).toFixed(digits));
+}
+
 /** Inclusive lookback window ending at selected year/month (handles year wrap). */
 function monthsEndingAt(
   year: number,
@@ -734,6 +756,7 @@ function Panel({
   headerAction,
   exportAttr,
   hideHeaderOnExport = false,
+  titleClassName,
 }: {
   label?: string;
   /** Optional period/tenure line under the title (same selected months). */
@@ -748,6 +771,8 @@ function Panel({
   exportAttr?: string;
   /** Hide the panel header (title / i) in PDF capture. */
   hideHeaderOnExport?: boolean;
+  /** Optional override for the panel title text size. */
+  titleClassName?: string;
 }) {
   const showHeader = Boolean(label || subtitle || headerAction);
   return (
@@ -762,7 +787,11 @@ function Panel({
           {...(hideHeaderOnExport ? { "data-export-hide-header": "true" } : {})}
         >
           {label ? (
-            <p className="text-center text-[12px] font-semibold tracking-[0.08em] text-slate-800">
+            <p
+              className={`text-center font-semibold tracking-[0.08em] text-slate-800 ${
+                titleClassName ?? "text-[12px]"
+              }`}
+            >
               <span className="inline-flex items-center justify-center">
                 {label}
                 {info ? (
@@ -908,17 +937,27 @@ function formatTrendValue(value: number, valueDomain: "auto" | "wellbeing" = "au
 function AreaTrend({
   points,
   valueDomain = "auto",
+  stroke = "#0ea5e9",
+  fill = "#38bdf8",
+  pointFill = "#0284c7",
+  showMonthLabels = true,
 }: {
   points: Array<{ label: string; value: number | null }>;
   /** "wellbeing" keeps the 0–10-ish padding used by wellbeing charts. */
   valueDomain?: "auto" | "wellbeing";
+  stroke?: string;
+  fill?: string;
+  pointFill?: string;
+  /** When false, hide Jul/Aug/… labels (Type 4 risks/drivers trends). */
+  showMonthLabels?: boolean;
 }) {
   const uid = useId().replace(/:/g, "");
   const fillId = `area-fill-${uid}`;
   const w = 320;
-  const h = 96;
+  const h = showMonthLabels ? 96 : 88;
   const padX = 14;
   const padY = 16;
+  const padBottom = showMonthLabels ? padY : 10;
   const vals = points.map((p) => p.value).filter((v): v is number => v != null);
   let min: number;
   let max: number;
@@ -936,7 +975,7 @@ function AreaTrend({
     max = hi + pad;
   }
   const usableW = w - padX * 2;
-  const usableH = h - padY * 2;
+  const usableH = h - padY - padBottom;
 
   const coords = points.map((p, i) => {
     const x = padX + (points.length <= 1 ? usableW / 2 : (i / (points.length - 1)) * usableW);
@@ -957,24 +996,24 @@ function AreaTrend({
       : "";
   const area =
     pathPts.length > 1
-      ? `${line} L ${pathPts[pathPts.length - 1].x} ${h - padY} L ${pathPts[0].x} ${h - padY} Z`
+      ? `${line} L ${pathPts[pathPts.length - 1].x} ${h - padBottom} L ${pathPts[0].x} ${h - padBottom} Z`
       : "";
 
   return (
     <svg viewBox={`0 0 ${w} ${h}`} className="mt-1 h-24 w-full shrink-0">
       <defs>
         <linearGradient id={fillId} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="#38bdf8" stopOpacity="0.35" />
-          <stop offset="100%" stopColor="#38bdf8" stopOpacity="0.02" />
+          <stop offset="0%" stopColor={fill} stopOpacity="0.35" />
+          <stop offset="100%" stopColor={fill} stopOpacity="0.02" />
         </linearGradient>
       </defs>
       {area && <path d={area} fill={`url(#${fillId})`} />}
-      {line && <path d={line} fill="none" stroke="#0ea5e9" strokeWidth="2.25" />}
+      {line && <path d={line} fill="none" stroke={stroke} strokeWidth="2.25" />}
       {coords.map((c, i) => (
         <g key={`${c.label}-${i}`}>
           {c.y != null && (
             <>
-              <circle cx={c.x} cy={c.y} r="3" fill="#0284c7" />
+              <circle cx={c.x} cy={c.y} r="3" fill={pointFill} />
               <text
                 x={c.x}
                 y={c.y - 9}
@@ -986,15 +1025,17 @@ function AreaTrend({
               </text>
             </>
           )}
-          <text
-            x={c.x}
-            y={h - 2}
-            textAnchor="middle"
-            fill="#64748b"
-            style={{ fontSize: 10, fontWeight: 600 }}
-          >
-            {c.label}
-          </text>
+          {showMonthLabels ? (
+            <text
+              x={c.x}
+              y={h - 2}
+              textAnchor="middle"
+              fill="#64748b"
+              style={{ fontSize: 10, fontWeight: 600 }}
+            >
+              {c.label}
+            </text>
+          ) : null}
         </g>
       ))}
     </svg>
@@ -1284,13 +1325,14 @@ function ZoneMeterGroup({
   );
 }
 
-type DashboardChartType = "type1a" | "type1b" | "type2" | "type3";
+type DashboardChartType = "type1a" | "type1b" | "type2" | "type3" | "type4";
 
 const CHART_TYPE_OPTIONS: Array<{ value: DashboardChartType; label: string }> = [
   { value: "type1a", label: "Type 1a" },
   { value: "type1b", label: "Type 1b" },
   { value: "type2", label: "Type 2" },
   { value: "type3", label: "Type 3" },
+  { value: "type4", label: "Type 4" },
 ];
 
 /** Structured source / fields / tenure / formula notes for chart “i” tips. */
@@ -1321,6 +1363,14 @@ const CHART_INFO: Record<string, ChartInfoTip> = {
     tenure: "All selected months",
     formula:
       "Average = Σ(avgScore × usersWithData) ÷ Σ(usersWithData) · % bar = users with score > 7 ÷ usersWithData (higher risk)",
+  },
+  trends: {
+    record: "Emotional category analytics",
+    fields:
+      "categoryKey (burnoutRisk, stress, belonging, energy), avgScore, usersWithData, year, month",
+    tenure: "Rolling 6 months ending at the latest selected month",
+    formula:
+      "Two plots in one panel (same style as Wellbeing Index): Risks = weighted avg of Burnout Risk + Stress · Drivers = weighted avg of Belonging + Energy — each Σ(avgScore×users)÷Σ(users) for that month",
   },
   drivers: {
     record: "Emotional category analytics",
@@ -1395,9 +1445,10 @@ export function WellbeingDashboard({
   const dashboardExportRef = useRef<HTMLDivElement>(null);
   const [exportingDashboard, setExportingDashboard] = useState(false);
   const [chartType, setChartType] = useState<DashboardChartType>("type1a");
-  /** Type 1a/1b keep Active % + Enabled columns; Type 2 hides them. */
-  const showMauActivePctAndEnabled = chartType === "type1a" || chartType === "type1b";
-  /** Type 1a: Period + Lifetime. Type 1b: Lifetime only, labeled Total. Type 2: Period + Lifetime. */
+  /** Type 1a/1b/4 keep Active % + Enabled columns; Type 2 hides them. */
+  const showMauActivePctAndEnabled =
+    chartType === "type1a" || chartType === "type1b" || chartType === "type4";
+  /** Type 1a/2/4: Period + Lifetime. Type 1b: Lifetime only, labeled Total. */
   const showMauPeriodRow = chartType !== "type1b";
   const mauLifetimeLabel = chartType === "type1b" ? "Total" : "Lifetime";
   const [highlightsHtml, setHighlightsHtml] = useState("");
@@ -1584,39 +1635,130 @@ export function WellbeingDashboard({
     [orgPeriodSummaryRows, orgSummaryRows],
   );
 
-  const categoryScores = useMemo(() => {
-    // Same as category table Total: Σ(avg × users) / Σ(users) across all selected months.
-    const pick = (key: string) => {
-      let scoreWeighted = 0;
+  /**
+   * Same metrics as RISKS / DRIVERS panels (Average score + % score>7).
+   * `monthFilter` null = all selected months (panel period); otherwise one calendar month.
+   */
+  const categoryMetrics = useCallback(
+    (key: string, monthFilter: { year: number; month: number } | null) => {
+      const selected = new Set(selectedMonths.map(Number));
+      const parts: Array<{ score: number | null; users: number }> = [];
       let usersWithData = 0;
       let usersAtOrAbove = 0;
       for (const row of categoryRows) {
+        const rowYear = Number(row.year);
+        const rowMonth = Number(row.month);
+        if (monthFilter) {
+          if (rowYear !== monthFilter.year || rowMonth !== monthFilter.month) continue;
+        } else {
+          if (rowYear !== year || !selected.has(rowMonth)) continue;
+        }
         const metric = row.categories[key];
         if (!metric) continue;
-        const withData = metric.usersWithData || 0;
+        const withData = Number(metric.usersWithData) || 0;
+        if (metric.avgScore == null || withData <= 0) continue;
+        parts.push({ score: metric.avgScore, users: withData });
         usersWithData += withData;
-        if (metric.avgScore != null && withData > 0) {
-          scoreWeighted += metric.avgScore * withData;
-        }
         if (metric.usersAtOrAboveThreshold != null) {
-          usersAtOrAbove += metric.usersAtOrAboveThreshold;
-        } else if (metric.pctAtOrAboveThreshold != null && withData > 0) {
-          usersAtOrAbove += (metric.pctAtOrAboveThreshold / 100) * withData;
+          usersAtOrAbove += Number(metric.usersAtOrAboveThreshold) || 0;
+        } else if (metric.pctAtOrAboveThreshold != null) {
+          usersAtOrAbove += (Number(metric.pctAtOrAboveThreshold) / 100) * withData;
         }
       }
       return {
-        score: usersWithData > 0 ? Number((scoreWeighted / usersWithData).toFixed(1)) : null,
+        score: weightedAverageScore(parts, 1),
         pctAtOrAbove7:
           usersWithData >= 10 ? Number(((usersAtOrAbove / usersWithData) * 100).toFixed(1)) : null,
       };
+    },
+    [categoryRows, selectedMonths, year],
+  );
+
+  const categoryScores = useMemo(
+    () => ({
+      burnoutRisk: categoryMetrics("burnoutRisk", null),
+      stress: categoryMetrics("stress", null),
+      belonging: categoryMetrics("belonging", null),
+      energy: categoryMetrics("energy", null),
+    }),
+    [categoryMetrics],
+  );
+
+  /** 6 months ending at latest selected month — same Average score metric as RISKS/DRIVERS panels. */
+  const riskDriverTrendWindow = useMemo(() => {
+    if (selectedMonth == null) return [] as Array<{ year: number; month: number; label: string }>;
+    return monthsEndingAt(year, selectedMonth, 6);
+  }, [year, selectedMonth]);
+
+  /**
+   * One monthly weighted avg across the given category keys (no per-key lines).
+   * ((s1×n1)+(s2×n2)+…) ÷ (n1+n2+…) using the same usersWithData weights as the panels.
+   */
+  const combinedCategoryMonthScore = useCallback(
+    (keys: string[], slotYear: number, slotMonth: number): number | null => {
+      const parts: Array<{ score: number | null; users: number }> = [];
+      for (const row of categoryRows) {
+        if (Number(row.year) !== slotYear || Number(row.month) !== slotMonth) continue;
+        for (const key of keys) {
+          const metric = row.categories[key];
+          if (!metric) continue;
+          const withData = Number(metric.usersWithData) || 0;
+          if (metric.avgScore == null || withData <= 0) continue;
+          parts.push({ score: metric.avgScore, users: withData });
+        }
+      }
+      return weightedAverageScore(parts, 1);
+    },
+    [categoryRows],
+  );
+
+  const RISK_TREND_KEYS = ["burnoutRisk", "stress"] as const;
+  const DRIVER_TREND_KEYS = ["belonging", "energy"] as const;
+
+  /** Period combined scores (same formula as monthly trend points, across selected months). */
+  const periodCombinedScores = useMemo(() => {
+    const selected = new Set(selectedMonths.map(Number));
+    const collect = (keys: readonly string[]) => {
+      const parts: Array<{ score: number | null; users: number }> = [];
+      for (const row of categoryRows) {
+        if (Number(row.year) !== year || !selected.has(Number(row.month))) continue;
+        for (const key of keys) {
+          const metric = row.categories[key];
+          if (!metric) continue;
+          const withData = Number(metric.usersWithData) || 0;
+          if (metric.avgScore == null || withData <= 0) continue;
+          parts.push({ score: metric.avgScore, users: withData });
+        }
+      }
+      return weightedAverageScore(parts, 1);
     };
     return {
-      burnoutRisk: pick("burnoutRisk"),
-      stress: pick("stress"),
-      belonging: pick("belonging"),
-      energy: pick("energy"),
+      risks: collect(RISK_TREND_KEYS),
+      drivers: collect(DRIVER_TREND_KEYS),
     };
-  }, [categoryRows]);
+  }, [categoryRows, selectedMonths, year]);
+
+  /** Type 4 TRENDS panel: same AreaTrend style as Wellbeing Index (no month axis). */
+  const riskTrendPoints = useMemo(
+    () =>
+      riskDriverTrendWindow.map((s) => ({
+        label: s.label,
+        value: combinedCategoryMonthScore([...RISK_TREND_KEYS], s.year, s.month),
+      })),
+    [riskDriverTrendWindow, combinedCategoryMonthScore],
+  );
+
+  const driverTrendPoints = useMemo(
+    () =>
+      riskDriverTrendWindow.map((s) => ({
+        label: s.label,
+        value: combinedCategoryMonthScore([...DRIVER_TREND_KEYS], s.year, s.month),
+      })),
+    [riskDriverTrendWindow, combinedCategoryMonthScore],
+  );
+
+  const riskTrendColor = riskAvgBarColor(periodCombinedScores.risks);
+  const driverTrendColor = driverAvgBarColor(periodCombinedScores.drivers);
 
   /** Top Features uses the full selected duration (all selected months). */
   const topFeatureMonths = useMemo(() => new Set(selectedMonths), [selectedMonths]);
@@ -1717,6 +1859,7 @@ export function WellbeingDashboard({
   const FEATURE_BAR_TEXT = FEATURE_BAR_PALETTES[FEATURE_BAR_PALETTE].text;
 
   const isType3 = chartType === "type3";
+  const isType4 = chartType === "type4";
 
   const renderWiBars = (bars: DashboardWiBar[], emptyLabel: string) => {
     if (!bars.length) {
@@ -1910,13 +2053,17 @@ export function WellbeingDashboard({
     // Fixed 16:9 capture + page — Type 3 fits all bars inside this size (no page growth).
     // Keep density modest: Type 3 captures 3 pages; 3× @ 1920 was OOM-killing the Chrome tab.
     const exportWidth = 1600;
-    const exportHeight = 900;
     const isType3Likely = Boolean(
       dashboardExportRef.current?.querySelector("[data-export-dept-wi], [data-export-location-wi]"),
     );
-    const pixelRatio = isType3Likely ? 1.25 : 2;
+    const isType4Likely = Boolean(
+      dashboardExportRef.current?.querySelector("[data-export-risks-trend]"),
+    );
+    // Type 4 mid column adds a compact TRENDS panel (two AreaTrend plots).
+    const exportHeight = isType4Likely ? 1000 : 900;
+    const pixelRatio = isType3Likely || isType4Likely ? 1.25 : 2;
     const pageWmm = 338.67;
-    const pageHmm = 190.5;
+    const pageHmm = isType4Likely ? 211.875 : 190.5;
 
     // Wait for layout after the flushed Type 3 column switch.
     await new Promise<void>((resolve) => {
@@ -1982,14 +2129,15 @@ export function WellbeingDashboard({
       });
 
       // PDF-only layout:
-      // - MAU + Top Features bottoms align with Effectiveness (middle stack height)
+      // - Left/right columns lock to middle stack height
       // - Highlights grows to fill remaining 16:9 height
       // - Type 3: two pages — Department (4-col), then Location (4-col)
+      // - Type 4: mid = Risks/Drivers + two trend panels · right = Features/Effectiveness/Personalize
 
       if (mainRow) {
         remember(mainRow);
         mainRow.style.minHeight = "0";
-        // Stretch columns so Effectiveness / Personalize bottoms can align.
+        // Stretch columns so mid/right bottoms can align.
         mainRow.style.alignItems = "stretch";
         mainRow.style.display = "grid";
         mainRow.style.gap = "12px";
@@ -2001,7 +2149,7 @@ export function WellbeingDashboard({
           mainRow.style.gridTemplateColumns = "minmax(0, 1fr)";
         } else {
           mainRow.style.flex = "0 0 auto";
-          // PDF widths: Wellbeing/MAU 30% | Risks/Drivers/Effectiveness 40% | Features+Personalize 30%
+          // PDF widths: Wellbeing/MAU 30% | Risks/Drivers/(Effectiveness|Trend) 40% | Features+bottom 30%
           // Use fr so gap doesn't push past 100% width.
           mainRow.style.gridTemplateColumns = "minmax(0, 30fr) minmax(0, 40fr) minmax(0, 30fr)";
         }
@@ -2592,7 +2740,7 @@ export function WellbeingDashboard({
                 </Panel>
               </div>
 
-              {/* Middle: Risks + Drivers share space evenly; Effectiveness matches Personalize height */}
+              {/* Middle: Risks + Drivers; Type 4 swaps Effectiveness for risk/driver trends */}
               <div className="flex min-h-0 min-w-0 flex-col gap-3" data-export-mid-col>
                 <Panel label="RISKS" info={CHART_INFO.risks} className="flex-1">
                   <ZoneMeterGroup
@@ -2683,71 +2831,110 @@ export function WellbeingDashboard({
                   />
                 </Panel>
 
-                <Panel
-                  label="Effectiveness"
-                  info={CHART_INFO.effectiveness}
-                  className="min-h-[6.75rem] shrink-0"
-                  exportAttr="effectiveness"
-                >
-                  <div className="flex h-full flex-col justify-center space-y-2">
-                    {effectiveness.pct == null ? (
-                      <div className="flex h-10 items-center justify-center rounded-md bg-slate-100 px-2">
-                        <p className="text-center text-[11px] font-medium italic text-slate-500">
-                          {INSUFFICIENT_DATA_LABEL}
+                {isType4 ? (
+                  <Panel
+                    label="TRENDS"
+                    info={CHART_INFO.trends}
+                    className="shrink-0 !overflow-visible"
+                    titleClassName="text-[14px]"
+                    exportAttr="risks-trend"
+                  >
+                    <div className="grid grid-cols-2 gap-3">
+                      <div className="min-w-0">
+                        <AreaTrend
+                          points={riskTrendPoints}
+                          valueDomain="wellbeing"
+                          stroke={riskTrendColor}
+                          fill={riskTrendColor}
+                          pointFill={riskTrendColor}
+                          showMonthLabels
+                        />
+                        <p className="mt-0.5 text-center text-[11px] font-semibold tracking-wide text-slate-700">
+                          Risks
                         </p>
                       </div>
-                    ) : (
-                      <>
-                        <p className="text-center text-[11px] font-semibold text-slate-800">
-                          {`${effectiveness.pct}%`}
+                      <div className="min-w-0">
+                        <AreaTrend
+                          points={driverTrendPoints}
+                          valueDomain="wellbeing"
+                          stroke={driverTrendColor}
+                          fill={driverTrendColor}
+                          pointFill={driverTrendColor}
+                          showMonthLabels
+                        />
+                        <p className="mt-0.5 text-center text-[11px] font-semibold tracking-wide text-slate-700">
+                          Drivers
                         </p>
-                        <div className="flex h-3 overflow-hidden rounded-sm bg-slate-100">
-                          <div
-                            className="h-full transition-all"
-                            style={{
-                              width: `${effectiveness.pct}%`,
-                              background: "#16A34A",
-                            }}
-                            title={`Helpful: ${effectiveness.helpful.toLocaleString()}`}
-                          />
-                          <div
-                            className="h-full transition-all"
-                            style={{
-                              width: `${100 - effectiveness.pct}%`,
-                              background: "#f87171",
-                            }}
-                            title={`Not Helpful: ${effectiveness.notHelpful.toLocaleString()}`}
-                          />
+                      </div>
+                    </div>
+                  </Panel>
+                ) : (
+                  <Panel
+                    label="Effectiveness"
+                    info={CHART_INFO.effectiveness}
+                    className="min-h-[6.75rem] shrink-0"
+                    exportAttr="effectiveness"
+                  >
+                    <div className="flex h-full flex-col justify-center space-y-2">
+                      {effectiveness.pct == null ? (
+                        <div className="flex h-10 items-center justify-center rounded-md bg-slate-100 px-2">
+                          <p className="text-center text-[11px] font-medium italic text-slate-500">
+                            {INSUFFICIENT_DATA_LABEL}
+                          </p>
                         </div>
-                        <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-500">
-                          <span className="inline-flex items-center gap-1">
-                            <span
-                              className="h-2 w-2 rounded-sm"
-                              style={{ background: "#16A34A" }}
+                      ) : (
+                        <>
+                          <p className="text-center text-[11px] font-semibold text-slate-800">
+                            {`${effectiveness.pct}%`}
+                          </p>
+                          <div className="flex h-3 overflow-hidden rounded-sm bg-slate-100">
+                            <div
+                              className="h-full transition-all"
+                              style={{
+                                width: `${effectiveness.pct}%`,
+                                background: "#16A34A",
+                              }}
+                              title={`Helpful: ${effectiveness.helpful.toLocaleString()}`}
                             />
-                            Helpful{" "}
-                            <span className="font-semibold text-slate-700">
-                              {effectiveness.helpful.toLocaleString()}
-                            </span>
-                          </span>
-                          <span className="inline-flex items-center gap-1">
-                            <span
-                              className="h-2 w-2 rounded-sm"
-                              style={{ background: "#f87171" }}
+                            <div
+                              className="h-full transition-all"
+                              style={{
+                                width: `${100 - effectiveness.pct}%`,
+                                background: "#f87171",
+                              }}
+                              title={`Not Helpful: ${effectiveness.notHelpful.toLocaleString()}`}
                             />
-                            Not Helpful{" "}
-                            <span className="font-semibold text-slate-700">
-                              {effectiveness.notHelpful.toLocaleString()}
+                          </div>
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-500">
+                            <span className="inline-flex items-center gap-1">
+                              <span
+                                className="h-2 w-2 rounded-sm"
+                                style={{ background: "#16A34A" }}
+                              />
+                              Helpful{" "}
+                              <span className="font-semibold text-slate-700">
+                                {effectiveness.helpful.toLocaleString()}
+                              </span>
                             </span>
-                          </span>
-                        </div>
-                      </>
-                    )}
-                  </div>
-                </Panel>
+                            <span className="inline-flex items-center gap-1">
+                              <span
+                                className="h-2 w-2 rounded-sm"
+                                style={{ background: "#f87171" }}
+                              />
+                              Not Helpful{" "}
+                              <span className="font-semibold text-slate-700">
+                                {effectiveness.notHelpful.toLocaleString()}
+                              </span>
+                            </span>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  </Panel>
+                )}
               </div>
 
-              {/* Right: Top Features fills; Personalize same height band as Effectiveness */}
+              {/* Right: Top Features; Type 4 stacks Effectiveness + Personalize under Features */}
               <div className="flex min-h-0 min-w-0 flex-col gap-3" data-export-right-col>
                 <Panel
                   label="Top Features"
@@ -2800,10 +2987,75 @@ export function WellbeingDashboard({
                   )}
                 </Panel>
 
+                {isType4 ? (
+                  <Panel
+                    label="Effectiveness"
+                    info={CHART_INFO.effectiveness}
+                    className="min-h-[5.5rem] shrink-0"
+                    exportAttr="effectiveness"
+                  >
+                    <div className="flex h-full flex-col justify-center space-y-2">
+                      {effectiveness.pct == null ? (
+                        <div className="flex h-8 items-center justify-center rounded-md bg-slate-100 px-2">
+                          <p className="text-center text-[11px] font-medium italic text-slate-500">
+                            {INSUFFICIENT_DATA_LABEL}
+                          </p>
+                        </div>
+                      ) : (
+                        <>
+                          <p className="text-center text-[11px] font-semibold text-slate-800">
+                            {`${effectiveness.pct}%`}
+                          </p>
+                          <div className="flex h-3 overflow-hidden rounded-sm bg-slate-100">
+                            <div
+                              className="h-full transition-all"
+                              style={{
+                                width: `${effectiveness.pct}%`,
+                                background: "#16A34A",
+                              }}
+                              title={`Helpful: ${effectiveness.helpful.toLocaleString()}`}
+                            />
+                            <div
+                              className="h-full transition-all"
+                              style={{
+                                width: `${100 - effectiveness.pct}%`,
+                                background: "#f87171",
+                              }}
+                              title={`Not Helpful: ${effectiveness.notHelpful.toLocaleString()}`}
+                            />
+                          </div>
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-500">
+                            <span className="inline-flex items-center gap-1">
+                              <span
+                                className="h-2 w-2 rounded-sm"
+                                style={{ background: "#16A34A" }}
+                              />
+                              Helpful{" "}
+                              <span className="font-semibold text-slate-700">
+                                {effectiveness.helpful.toLocaleString()}
+                              </span>
+                            </span>
+                            <span className="inline-flex items-center gap-1">
+                              <span
+                                className="h-2 w-2 rounded-sm"
+                                style={{ background: "#f87171" }}
+                              />
+                              Not Helpful{" "}
+                              <span className="font-semibold text-slate-700">
+                                {effectiveness.notHelpful.toLocaleString()}
+                              </span>
+                            </span>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  </Panel>
+                ) : null}
+
                 <Panel
                   label="Personalize"
                   info={CHART_INFO.personalize}
-                  className="min-h-[6.75rem] shrink-0"
+                  className={isType4 ? "min-h-[5.5rem] shrink-0" : "min-h-[6.75rem] shrink-0"}
                   exportAttr="personalize"
                 >
                   <div className="flex h-full flex-col justify-center space-y-1.5">
