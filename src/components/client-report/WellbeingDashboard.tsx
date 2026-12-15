@@ -757,6 +757,8 @@ function Panel({
   exportAttr,
   hideHeaderOnExport = false,
   titleClassName,
+  headerClassName,
+  contentClassName,
 }: {
   label?: string;
   /** Optional period/tenure line under the title (same selected months). */
@@ -773,6 +775,10 @@ function Panel({
   hideHeaderOnExport?: boolean;
   /** Optional override for the panel title text size. */
   titleClassName?: string;
+  /** Optional override for the header padding/spacing. */
+  headerClassName?: string;
+  /** Optional override for the body padding/spacing. */
+  contentClassName?: string;
 }) {
   const showHeader = Boolean(label || subtitle || headerAction);
   return (
@@ -783,7 +789,7 @@ function Panel({
     >
       {showHeader ? (
         <div
-          className="relative flex shrink-0 flex-col items-center justify-center px-3 pb-2 pt-2.5"
+          className={`relative flex shrink-0 flex-col items-center justify-center px-3 pb-2 pt-2.5 ${headerClassName ?? ""}`}
           {...(hideHeaderOnExport ? { "data-export-hide-header": "true" } : {})}
         >
           {label ? (
@@ -811,7 +817,7 @@ function Panel({
         </div>
       ) : null}
       <div
-        className={`flex min-h-0 min-w-0 flex-1 flex-col px-3 pb-3 ${showHeader ? "pt-0" : "pt-3"}`}
+        className={`flex min-h-0 min-w-0 flex-1 flex-col px-3 pb-3 ${showHeader ? "pt-0" : "pt-3"} ${contentClassName ?? ""}`}
       >
         {children}
       </div>
@@ -941,6 +947,7 @@ function AreaTrend({
   fill = "#38bdf8",
   pointFill = "#0284c7",
   showMonthLabels = true,
+  compact = false,
 }: {
   points: Array<{ label: string; value: number | null }>;
   /** "wellbeing" keeps the 0–10-ish padding used by wellbeing charts. */
@@ -950,14 +957,16 @@ function AreaTrend({
   pointFill?: string;
   /** When false, hide Jul/Aug/… labels (Type 4 risks/drivers trends). */
   showMonthLabels?: boolean;
+  /** Tighter top spacing / domain — used by Type 4 TRENDS under the title. */
+  compact?: boolean;
 }) {
   const uid = useId().replace(/:/g, "");
   const fillId = `area-fill-${uid}`;
   const w = 320;
-  const h = showMonthLabels ? 96 : 88;
+  const h = compact ? (showMonthLabels ? 84 : 76) : showMonthLabels ? 96 : 88;
   const padX = 14;
-  const padY = 16;
-  const padBottom = showMonthLabels ? padY : 10;
+  const padY = compact ? 12 : 16;
+  const padBottom = showMonthLabels ? (compact ? 12 : padY) : 10;
   const vals = points.map((p) => p.value).filter((v): v is number => v != null);
   let min: number;
   let max: number;
@@ -965,22 +974,37 @@ function AreaTrend({
     min = valueDomain === "wellbeing" ? 4 : 0;
     max = valueDomain === "wellbeing" ? 8 : 1;
   } else if (valueDomain === "wellbeing") {
-    min = Math.min(...vals, 4) - 0.4;
-    max = Math.max(...vals, 7) + 0.4;
+    if (compact) {
+      const lo = Math.min(...vals);
+      const hi = Math.max(...vals);
+      const pad = Math.max((hi - lo) * 0.35, 0.25);
+      min = Math.max(0, lo - pad);
+      max = Math.min(10, hi + pad);
+    } else {
+      min = Math.min(...vals, 4) - 0.4;
+      max = Math.max(...vals, 7) + 0.4;
+    }
   } else {
-    const lo = Math.min(...vals);
+    // MAU / count charts: start the axis half the minimum below 0 so zero months
+    // float above the month labels and the series does not hug the floor.
     const hi = Math.max(...vals);
-    const pad = Math.max((hi - lo) * 0.08, hi * 0.02, 1);
-    min = Math.max(0, lo - pad);
+    const positive = vals.filter((v) => v > 0);
+    const lo = positive.length ? Math.min(...positive) : Math.min(...vals);
+    min = lo > 0 ? -(lo / 2) : 0;
+    const pad = Math.max((hi - Math.max(min, 0)) * 0.08, hi * 0.02, 1);
     max = hi + pad;
   }
   const usableW = w - padX * 2;
   const usableH = h - padY - padBottom;
+  const yBottom = h - padBottom;
 
   const coords = points.map((p, i) => {
     const x = padX + (points.length <= 1 ? usableW / 2 : (i / (points.length - 1)) * usableW);
-    const y =
-      p.value == null ? null : padY + usableH - ((p.value - min) / (max - min || 1)) * usableH;
+    let y: number | null = null;
+    if (p.value != null) {
+      const rawY = padY + usableH - ((p.value - min) / (max - min || 1)) * usableH;
+      y = Math.min(yBottom, Math.max(padY, rawY));
+    }
     return { ...p, x, y };
   });
 
@@ -1000,7 +1024,10 @@ function AreaTrend({
       : "";
 
   return (
-    <svg viewBox={`0 0 ${w} ${h}`} className="mt-1 h-24 w-full shrink-0">
+    <svg
+      viewBox={`0 0 ${w} ${h}`}
+      className={`${compact ? "mt-0 h-[5.25rem]" : "mt-1 h-24"} w-full shrink-0`}
+    >
       <defs>
         <linearGradient id={fillId} x1="0" y1="0" x2="0" y2="1">
           <stop offset="0%" stopColor={fill} stopOpacity="0.35" />
@@ -1386,6 +1413,12 @@ const CHART_INFO: Record<string, ChartInfoTip> = {
     tenure: "Rolling 6 months ending at the latest selected month",
     formula: "helpful ÷ (helpful + notHelpful) × 100 · Green = helpful · Red = notHelpful",
   },
+  starRatingCount: {
+    record: "Wellbeing analytics (Feature_Feedback app stars)",
+    fields: "starRatingCount, year, month",
+    tenure: "Rolling 6 months ending at the latest selected month",
+    formula: "Σ starRatingCount for in-app Feature_Feedback ratings (feature = app, 1–5)",
+  },
   topFeatures: {
     record: "Feature usage + wellbeing analytics (+ chat monthly for Chat)",
     fields:
@@ -1426,31 +1459,17 @@ const CHART_INFO: Record<string, ChartInfoTip> = {
   },
 };
 
-export function WellbeingDashboard({
-  year,
-  months,
-  platformName,
-  wellbeingRows,
-  categoryRows,
-  featureRows,
-  orgSummaryRows,
-  orgPeriodSummaryRows = [],
-  chatMonthlyRows = [],
-  mauMonthlyRows = [],
-  departmentWiBars = [],
-  locationWiBars = [],
-  selectedDepartments = [],
-  selectedLocations = [],
-}: Props) {
-  const dashboardExportRef = useRef<HTMLDivElement>(null);
-  const [exportingDashboard, setExportingDashboard] = useState(false);
-  const [chartType, setChartType] = useState<DashboardChartType>("type1a");
-  /** Type 1a/1b/4 keep Active % + Enabled columns; Type 2 hides them. */
-  const showMauActivePctAndEnabled =
-    chartType === "type1a" || chartType === "type1b" || chartType === "type4";
-  /** Type 1a/2/4: Period + Lifetime. Type 1b: Lifetime only, labeled Total. */
-  const showMauPeriodRow = chartType !== "type1b";
-  const mauLifetimeLabel = chartType === "type1b" ? "Total" : "Lifetime";
+/** Session-only rich-text highlights panel (editable; included in PDF export). */
+function EditableHighlightsPanel({
+  label = "Highlights",
+  className = "min-h-[7rem] w-full",
+  /** Type 4 PDF: page 1 stays with charts; page 2 is highlights-only. */
+  highlightsPage,
+}: {
+  label?: string;
+  className?: string;
+  highlightsPage?: 1 | 2;
+}) {
   const [highlightsHtml, setHighlightsHtml] = useState("");
   const [highlightsEditing, setHighlightsEditing] = useState(false);
   const [highlightsColumns, setHighlightsColumns] = useState<HighlightsColumnCount>(1);
@@ -1473,26 +1492,6 @@ export function WellbeingDashboard({
       setHighlightsToolbar(readHighlightsToolbar(editor, range));
     }
   };
-
-  const selectedMonths = useMemo(() => [...months].map(Number).sort((a, b) => a - b), [months]);
-
-  // Dashboard always keys off a single selected month (last selected if multiple).
-  const selectedMonth = selectedMonths[selectedMonths.length - 1] || null;
-
-  const monthsTenure = useMemo(() => {
-    if (!selectedMonths.length) return String(year);
-    return formatMonthsTenure(year, selectedMonths);
-  }, [year, selectedMonths]);
-
-  const departmentsLabel = useMemo(() => {
-    if (!selectedDepartments.length) return "All departments";
-    return selectedDepartments.join(", ");
-  }, [selectedDepartments]);
-
-  const locationsLabel = useMemo(() => {
-    if (!selectedLocations.length) return "All locations";
-    return selectedLocations.join(", ");
-  }, [selectedLocations]);
 
   const openHighlightsEditor = () => {
     const { columns } = unwrapHighlightsColumns(highlightsHtml);
@@ -1546,6 +1545,296 @@ export function WellbeingDashboard({
   const cancelHighlightsEdit = () => {
     setHighlightsEditing(false);
   };
+
+  return (
+    <div
+      className="w-full"
+      {...(highlightsPage
+        ? ({ "data-export-highlights-page": String(highlightsPage) } as Record<string, string>)
+        : {})}
+    >
+      <Panel
+        label={label}
+        info={CHART_INFO.highlights}
+        className={className}
+        exportAttr="bottom-panel"
+        hideHeaderOnExport
+        headerAction={
+          !highlightsEditing ? (
+            <div data-export-ignore="true">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={openHighlightsEditor}
+                className="!h-7 !px-2 !text-[10px]"
+              >
+                Edit
+              </Button>
+            </div>
+          ) : null
+        }
+      >
+        {highlightsEditing ? (
+          <div className="flex h-full min-h-0 flex-col gap-2">
+            <div
+              className="flex flex-wrap items-center gap-1.5 rounded-md border border-slate-200 bg-slate-50 p-1.5"
+              data-export-ignore="true"
+            >
+              {HIGHLIGHTS_FORMAT_ACTIONS.map((action) => {
+                const pressed =
+                  (action.label === "B" && highlightsToolbar.bold) ||
+                  (action.label === "I" && highlightsToolbar.italic) ||
+                  (action.label === "U" && highlightsToolbar.underline) ||
+                  (action.label === "H" && highlightsToolbar.heading);
+                return (
+                  <button
+                    key={action.title}
+                    type="button"
+                    title={action.title}
+                    aria-pressed={pressed}
+                    className={`rounded border px-2 py-1 text-[11px] font-semibold hover:bg-sky-50 ${
+                      pressed
+                        ? "border-sky-400 bg-sky-100 text-sky-800"
+                        : "border-slate-200 bg-white text-slate-700"
+                    } ${
+                      action.label === "B"
+                        ? "font-bold"
+                        : action.label === "I"
+                          ? "italic"
+                          : action.label === "U"
+                            ? "underline"
+                            : ""
+                    }`}
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      highlightsEditorRef.current?.focus();
+                      action.run();
+                      saveHighlightsSelection();
+                    }}
+                  >
+                    {action.label}
+                  </button>
+                );
+              })}
+              <label className="inline-flex items-center gap-1 text-[10px] font-medium text-slate-600">
+                Color
+                <input
+                  type="color"
+                  value={highlightsToolbar.color}
+                  title="Font color"
+                  className="h-7 w-8 cursor-pointer rounded border border-slate-200 bg-white p-0.5"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onChange={(e) => {
+                    const value = e.target.value;
+                    highlightsEditorRef.current?.focus();
+                    runHighlightsFormat("foreColor", value);
+                    setHighlightsToolbar((prev) => ({ ...prev, color: value }));
+                    saveHighlightsSelection();
+                  }}
+                />
+              </label>
+              <label className="inline-flex items-center gap-1 text-[10px] font-medium text-slate-600">
+                Highlight
+                <input
+                  type="color"
+                  value={highlightsToolbar.highlight}
+                  title="Highlight color"
+                  className="h-7 w-8 cursor-pointer rounded border border-slate-200 bg-white p-0.5"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onChange={(e) => {
+                    const value = e.target.value;
+                    highlightsEditorRef.current?.focus();
+                    if (!document.execCommand("hiliteColor", false, value)) {
+                      runHighlightsFormat("backColor", value);
+                    }
+                    setHighlightsToolbar((prev) => ({ ...prev, highlight: value }));
+                    saveHighlightsSelection();
+                  }}
+                />
+              </label>
+              <label className="inline-flex items-center gap-1 text-[10px] font-medium text-slate-600">
+                Size
+                <select
+                  className={HIGHLIGHTS_TOOLBAR_SELECT_CLASS}
+                  value={highlightsToolbar.fontSize}
+                  title="Font size"
+                  onMouseDown={() => saveHighlightsSelection()}
+                  onChange={(e) => {
+                    const value = e.target.value;
+                    if (!value) return;
+                    applyHighlightsFontSize(
+                      highlightsEditorRef.current,
+                      value,
+                      highlightsSavedRangeRef.current,
+                    );
+                    setHighlightsToolbar((prev) => ({ ...prev, fontSize: value }));
+                    saveHighlightsSelection();
+                  }}
+                >
+                  {HIGHLIGHTS_FONT_SIZES.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}px
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="inline-flex items-center gap-1 text-[10px] font-medium text-slate-600">
+                Line
+                <select
+                  className={HIGHLIGHTS_TOOLBAR_SELECT_CLASS}
+                  value={highlightsToolbar.lineHeight}
+                  title="Line height"
+                  onMouseDown={() => saveHighlightsSelection()}
+                  onChange={(e) => {
+                    const value = e.target.value;
+                    if (!value) return;
+                    applyHighlightsInlineStyle(
+                      highlightsEditorRef.current,
+                      { "line-height": value },
+                      highlightsSavedRangeRef.current,
+                    );
+                    setHighlightsToolbar((prev) => ({ ...prev, lineHeight: value }));
+                    saveHighlightsSelection();
+                  }}
+                >
+                  {HIGHLIGHTS_LINE_HEIGHTS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <div className="ml-0.5 inline-flex items-center gap-1 border-l border-slate-200 pl-2">
+                <span className="text-[10px] font-medium text-slate-600">Cols</span>
+                {HIGHLIGHTS_COLUMN_OPTIONS.map((option) => (
+                  <button
+                    key={option.cols}
+                    type="button"
+                    title={option.title}
+                    aria-pressed={highlightsColumns === option.cols}
+                    className={`min-w-7 rounded border px-2 py-1 text-[11px] font-semibold ${
+                      highlightsColumns === option.cols
+                        ? "border-sky-400 bg-sky-100 text-sky-800"
+                        : "border-slate-200 bg-white text-slate-700 hover:bg-sky-50"
+                    }`}
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      highlightsEditorRef.current?.focus();
+                      setHighlightsColumns(option.cols);
+                    }}
+                  >
+                    {option.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div
+              ref={highlightsEditorRef}
+              contentEditable
+              suppressContentEditableWarning
+              role="textbox"
+              aria-multiline="true"
+              aria-label={`${label} editor`}
+              className={`min-h-[8rem] flex-1 overflow-y-auto rounded-md border border-slate-200 px-3 py-2 text-slate-800 outline-none focus:border-sky-400 focus:ring-2 focus:ring-sky-200 empty:before:pointer-events-none empty:before:text-slate-400 empty:before:content-[attr(data-placeholder)] ${HIGHLIGHTS_CONTENT_CLASS}`}
+              onMouseUp={saveHighlightsSelection}
+              onKeyUp={saveHighlightsSelection}
+              style={
+                highlightsColumns > 1
+                  ? {
+                      columnCount: highlightsColumns,
+                      columnGap: "1.25rem",
+                      columnFill: "balance",
+                    }
+                  : undefined
+              }
+              data-placeholder="Write highlights for this report…"
+            />
+            <div className="flex items-center justify-between gap-2" data-export-ignore="true">
+              <p className="text-[10px] text-slate-400">
+                Session only — included in PDF export, not saved to the database.
+              </p>
+              <div className="flex gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={cancelHighlightsEdit}
+                  className="!h-7 !px-2 !text-[10px]"
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={saveHighlights}
+                  className="!h-7 !px-2 !text-[10px]"
+                >
+                  Save
+                </Button>
+              </div>
+            </div>
+          </div>
+        ) : highlightsHtml ? (
+          <div
+            className={`highlights-content ${HIGHLIGHTS_CONTENT_CLASS}`}
+            dangerouslySetInnerHTML={{ __html: highlightsHtml }}
+          />
+        ) : (
+          <p className="py-8 text-center text-xs text-slate-400">
+            No highlights yet. Press Edit to add notes for this view and export.
+          </p>
+        )}
+      </Panel>
+    </div>
+  );
+}
+
+export function WellbeingDashboard({
+  year,
+  months,
+  platformName,
+  wellbeingRows,
+  categoryRows,
+  featureRows,
+  orgSummaryRows,
+  orgPeriodSummaryRows = [],
+  chatMonthlyRows = [],
+  mauMonthlyRows = [],
+  departmentWiBars = [],
+  locationWiBars = [],
+  selectedDepartments = [],
+  selectedLocations = [],
+}: Props) {
+  const dashboardExportRef = useRef<HTMLDivElement>(null);
+  const [exportingDashboard, setExportingDashboard] = useState(false);
+  const [chartType, setChartType] = useState<DashboardChartType>("type1a");
+  /** Type 1a/1b/4 keep Active % + Enabled columns; Type 2 hides them. */
+  const showMauActivePctAndEnabled =
+    chartType === "type1a" || chartType === "type1b" || chartType === "type4";
+  /** Type 1a/2/4: Period + Lifetime. Type 1b: Lifetime only, labeled Total. */
+  const showMauPeriodRow = chartType !== "type1b";
+  const mauLifetimeLabel = chartType === "type1b" ? "Total" : "Lifetime";
+
+  const selectedMonths = useMemo(() => [...months].map(Number).sort((a, b) => a - b), [months]);
+
+  // Dashboard always keys off a single selected month (last selected if multiple).
+  const selectedMonth = selectedMonths[selectedMonths.length - 1] || null;
+
+  const monthsTenure = useMemo(() => {
+    if (!selectedMonths.length) return String(year);
+    return formatMonthsTenure(year, selectedMonths);
+  }, [year, selectedMonths]);
+
+  const departmentsLabel = useMemo(() => {
+    if (!selectedDepartments.length) return "All departments";
+    return selectedDepartments.join(", ");
+  }, [selectedDepartments]);
+
+  const locationsLabel = useMemo(() => {
+    if (!selectedLocations.length) return "All locations";
+    return selectedLocations.join(", ");
+  }, [selectedLocations]);
 
   /**
    * Count-weighted WI for a calendar month (matches backend:
@@ -2023,6 +2312,19 @@ export function WellbeingDashboard({
     };
   }, [wellbeingRows, inSixMonthWindow]);
 
+  /** App star rating count over the same rolling 6 months (Type 4 companion to Effectiveness). */
+  const starRatingCount = useMemo(() => {
+    let count = 0;
+    for (const row of wellbeingRows) {
+      if (!inSixMonthWindow(row.year, row.month)) continue;
+      const n = row.starRatingCount || 0;
+      // Guard: only count when a valid 1–5 average is present (same filter as tables).
+      if (row.starRating == null || n <= 0 || row.starRating < 1 || row.starRating > 5) continue;
+      count += n;
+    }
+    return count;
+  }, [wellbeingRows, inSixMonthWindow]);
+
   /** Personalize adoption over rolling 6 months vs filtered MAU active users. */
   const personalize = useMemo(() => {
     let users = 0;
@@ -2059,7 +2361,7 @@ export function WellbeingDashboard({
     const isType4Likely = Boolean(
       dashboardExportRef.current?.querySelector("[data-export-risks-trend]"),
     );
-    // Type 4 mid column adds a compact TRENDS panel (two AreaTrend plots).
+    // Type 4: page 1 = charts + first Highlights; page 2 = second Highlights only.
     const exportHeight = isType4Likely ? 1000 : 900;
     const pixelRatio = isType3Likely || isType4Likely ? 1.25 : 2;
     const pageWmm = 338.67;
@@ -2111,6 +2413,8 @@ export function WellbeingDashboard({
       const bottomPanels = Array.from(
         node.querySelectorAll<HTMLElement>("[data-export-bottom-panel]"),
       );
+      const highlightsPage1 = node.querySelector<HTMLElement>('[data-export-highlights-page="1"]');
+      const highlightsPage2 = node.querySelector<HTMLElement>('[data-export-highlights-page="2"]');
       const isType3Export = Boolean(deptWiPanel || locationWiPanel);
 
       node.style.width = `${exportWidth}px`;
@@ -2132,7 +2436,7 @@ export function WellbeingDashboard({
       // - Left/right columns lock to middle stack height
       // - Highlights grows to fill remaining 16:9 height
       // - Type 3: two pages — Department (4-col), then Location (4-col)
-      // - Type 4: mid = Risks/Drivers + two trend panels · right = Features/Effectiveness/Personalize
+      // - Type 4: mid = Risks/Drivers + two trend panels · right = Features/Personalize/Effectiveness
 
       if (mainRow) {
         remember(mainRow);
@@ -2233,7 +2537,8 @@ export function WellbeingDashboard({
         } else {
           bottomRow.style.flex = "1 1 auto";
           bottomRow.style.minHeight = "0";
-          bottomRow.style.display = "grid";
+          bottomRow.style.display = "flex";
+          bottomRow.style.flexDirection = "column";
           bottomRow.style.alignItems = "stretch";
         }
       }
@@ -2244,6 +2549,12 @@ export function WellbeingDashboard({
         panel.style.display = "flex";
         panel.style.flexDirection = "column";
       });
+      // Type 4 page 1: keep first Highlights with charts; second Highlights → page 2.
+      if (isType4Likely && highlightsPage2) {
+        remember(highlightsPage2);
+        highlightsPage2.style.display = "none";
+      }
+      if (highlightsPage1) remember(highlightsPage1);
 
       const applyType3BarLayout = (scope: HTMLElement) => {
         const lists = Array.from(scope.querySelectorAll<HTMLElement>("[data-export-wi-bars]"));
@@ -2504,6 +2815,63 @@ export function WellbeingDashboard({
             if (rightCol) rightCol.style.display = "flex";
             bottomRow.style.display = "none";
           }
+        } else if (isType4Likely && highlightsPage2) {
+          // Page 1: charts + first Highlights (page-2 panel already hidden above).
+          const page1Url = await captureNodeToJpeg();
+          pdf.addImage(page1Url, "JPEG", 0, 0, pageWmm, pageHmm, undefined, "FAST");
+
+          // Page 2: second Highlights full page.
+          if (mainRow) {
+            remember(mainRow);
+            mainRow.style.display = "none";
+          }
+          if (leftCol) {
+            remember(leftCol);
+            leftCol.style.display = "none";
+          }
+          if (midCol) {
+            remember(midCol);
+            midCol.style.display = "none";
+          }
+          if (rightCol) {
+            remember(rightCol);
+            rightCol.style.display = "none";
+          }
+          if (highlightsPage1) {
+            remember(highlightsPage1);
+            highlightsPage1.style.display = "none";
+          }
+          if (bottomRow) {
+            remember(bottomRow);
+            bottomRow.style.display = "flex";
+            bottomRow.style.flexDirection = "column";
+            bottomRow.style.flex = "1 1 auto";
+            bottomRow.style.height = "100%";
+            bottomRow.style.minHeight = "0";
+            bottomRow.style.alignItems = "stretch";
+          }
+          highlightsPage2.style.display = "flex";
+          highlightsPage2.style.flex = "1 1 auto";
+          highlightsPage2.style.height = "100%";
+          highlightsPage2.style.minHeight = "0";
+          highlightsPage2.style.flexDirection = "column";
+          const page2Panel = highlightsPage2.querySelector<HTMLElement>(
+            "[data-export-bottom-panel]",
+          );
+          if (page2Panel) {
+            remember(page2Panel);
+            page2Panel.style.height = "100%";
+            page2Panel.style.minHeight = "0";
+            page2Panel.style.display = "flex";
+            page2Panel.style.flexDirection = "column";
+            page2Panel.style.flex = "1 1 auto";
+            page2Panel.style.overflow = "hidden";
+          }
+
+          await yieldToBrowser();
+          const page2Url = await captureNodeToJpeg();
+          pdf.addPage([pageWmm, pageHmm], "landscape");
+          pdf.addImage(page2Url, "JPEG", 0, 0, pageWmm, pageHmm, undefined, "FAST");
         } else {
           const pageDataUrl = await captureNodeToJpeg();
           pdf.addImage(pageDataUrl, "JPEG", 0, 0, pageWmm, pageHmm, undefined, "FAST");
@@ -2741,8 +3109,14 @@ export function WellbeingDashboard({
               </div>
 
               {/* Middle: Risks + Drivers; Type 4 swaps Effectiveness for risk/driver trends */}
-              <div className="flex min-h-0 min-w-0 flex-col gap-3" data-export-mid-col>
-                <Panel label="RISKS" info={CHART_INFO.risks} className="flex-1">
+              <div className="flex min-h-0 min-w-0 flex-col gap-1.5" data-export-mid-col>
+                <Panel
+                  label="RISKS"
+                  info={CHART_INFO.risks}
+                  className="flex-1"
+                  headerClassName="!pb-1 !pt-2"
+                  contentClassName="!pb-2"
+                >
                   <ZoneMeterGroup
                     avgCaption="Average score"
                     avgHint="<5 is good, <4 is ideal"
@@ -2786,7 +3160,13 @@ export function WellbeingDashboard({
                   />
                 </Panel>
 
-                <Panel label="DRIVERS" info={CHART_INFO.drivers} className="flex-1">
+                <Panel
+                  label="DRIVERS"
+                  info={CHART_INFO.drivers}
+                  className="flex-1"
+                  headerClassName="!pb-1 !pt-2"
+                  contentClassName="!pb-2"
+                >
                   <ZoneMeterGroup
                     avgCaption="Average score"
                     avgHint=">6 is good. >7 is ideal"
@@ -2837,6 +3217,7 @@ export function WellbeingDashboard({
                     info={CHART_INFO.trends}
                     className="shrink-0 !overflow-visible"
                     titleClassName="text-[14px]"
+                    headerClassName="!pb-0.5 !pt-2"
                     exportAttr="risks-trend"
                   >
                     <div className="grid grid-cols-2 gap-3">
@@ -2848,6 +3229,7 @@ export function WellbeingDashboard({
                           fill={riskTrendColor}
                           pointFill={riskTrendColor}
                           showMonthLabels
+                          compact
                         />
                         <p className="mt-0.5 text-center text-[11px] font-semibold tracking-wide text-slate-700">
                           Risks
@@ -2861,6 +3243,7 @@ export function WellbeingDashboard({
                           fill={driverTrendColor}
                           pointFill={driverTrendColor}
                           showMonthLabels
+                          compact
                         />
                         <p className="mt-0.5 text-center text-[11px] font-semibold tracking-wide text-slate-700">
                           Drivers
@@ -2875,7 +3258,7 @@ export function WellbeingDashboard({
                     className="min-h-[6.75rem] shrink-0"
                     exportAttr="effectiveness"
                   >
-                    <div className="flex h-full flex-col justify-center space-y-2">
+                    <div className="flex h-full flex-col justify-center space-y-1.5">
                       {effectiveness.pct == null ? (
                         <div className="flex h-10 items-center justify-center rounded-md bg-slate-100 px-2">
                           <p className="text-center text-[11px] font-medium italic text-slate-500">
@@ -2884,9 +3267,6 @@ export function WellbeingDashboard({
                         </div>
                       ) : (
                         <>
-                          <p className="text-center text-[11px] font-semibold text-slate-800">
-                            {`${effectiveness.pct}%`}
-                          </p>
                           <div className="flex h-3 overflow-hidden rounded-sm bg-slate-100">
                             <div
                               className="h-full transition-all"
@@ -2905,8 +3285,8 @@ export function WellbeingDashboard({
                               title={`Not Helpful: ${effectiveness.notHelpful.toLocaleString()}`}
                             />
                           </div>
-                          <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-500">
-                            <span className="inline-flex items-center gap-1">
+                          <div className="grid grid-cols-3 items-center gap-1 text-[10px] text-slate-500">
+                            <span className="inline-flex items-center gap-1 justify-self-start">
                               <span
                                 className="h-2 w-2 rounded-sm"
                                 style={{ background: "#16A34A" }}
@@ -2916,7 +3296,10 @@ export function WellbeingDashboard({
                                 {effectiveness.helpful.toLocaleString()}
                               </span>
                             </span>
-                            <span className="inline-flex items-center gap-1">
+                            <span className="justify-self-center text-[11px] font-semibold text-slate-800">
+                              {`${effectiveness.pct}%`}
+                            </span>
+                            <span className="inline-flex items-center gap-1 justify-self-end">
                               <span
                                 className="h-2 w-2 rounded-sm"
                                 style={{ background: "#f87171" }}
@@ -2934,7 +3317,7 @@ export function WellbeingDashboard({
                 )}
               </div>
 
-              {/* Right: Top Features; Type 4 stacks Effectiveness + Personalize under Features */}
+              {/* Right: Top Features; Type 4 stacks Personalize + Effectiveness under Features */}
               <div className="flex min-h-0 min-w-0 flex-col gap-3" data-export-right-col>
                 <Panel
                   label="Top Features"
@@ -2987,71 +3370,6 @@ export function WellbeingDashboard({
                   )}
                 </Panel>
 
-                {isType4 ? (
-                  <Panel
-                    label="Effectiveness"
-                    info={CHART_INFO.effectiveness}
-                    className="min-h-[5.5rem] shrink-0"
-                    exportAttr="effectiveness"
-                  >
-                    <div className="flex h-full flex-col justify-center space-y-2">
-                      {effectiveness.pct == null ? (
-                        <div className="flex h-8 items-center justify-center rounded-md bg-slate-100 px-2">
-                          <p className="text-center text-[11px] font-medium italic text-slate-500">
-                            {INSUFFICIENT_DATA_LABEL}
-                          </p>
-                        </div>
-                      ) : (
-                        <>
-                          <p className="text-center text-[11px] font-semibold text-slate-800">
-                            {`${effectiveness.pct}%`}
-                          </p>
-                          <div className="flex h-3 overflow-hidden rounded-sm bg-slate-100">
-                            <div
-                              className="h-full transition-all"
-                              style={{
-                                width: `${effectiveness.pct}%`,
-                                background: "#16A34A",
-                              }}
-                              title={`Helpful: ${effectiveness.helpful.toLocaleString()}`}
-                            />
-                            <div
-                              className="h-full transition-all"
-                              style={{
-                                width: `${100 - effectiveness.pct}%`,
-                                background: "#f87171",
-                              }}
-                              title={`Not Helpful: ${effectiveness.notHelpful.toLocaleString()}`}
-                            />
-                          </div>
-                          <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-500">
-                            <span className="inline-flex items-center gap-1">
-                              <span
-                                className="h-2 w-2 rounded-sm"
-                                style={{ background: "#16A34A" }}
-                              />
-                              Helpful{" "}
-                              <span className="font-semibold text-slate-700">
-                                {effectiveness.helpful.toLocaleString()}
-                              </span>
-                            </span>
-                            <span className="inline-flex items-center gap-1">
-                              <span
-                                className="h-2 w-2 rounded-sm"
-                                style={{ background: "#f87171" }}
-                              />
-                              Not Helpful{" "}
-                              <span className="font-semibold text-slate-700">
-                                {effectiveness.notHelpful.toLocaleString()}
-                              </span>
-                            </span>
-                          </div>
-                        </>
-                      )}
-                    </div>
-                  </Panel>
-                ) : null}
-
                 <Panel
                   label="Personalize"
                   info={CHART_INFO.personalize}
@@ -3098,248 +3416,108 @@ export function WellbeingDashboard({
                     )}
                   </div>
                 </Panel>
+
+                {isType4 ? (
+                  <div className="grid min-h-[5.5rem] shrink-0 grid-cols-4 gap-1.5">
+                    <Panel
+                      label="Effectiveness"
+                      info={CHART_INFO.effectiveness}
+                      className="col-span-3 min-h-[5.5rem]"
+                      exportAttr="effectiveness"
+                    >
+                      <div className="flex h-full flex-col justify-center space-y-1.5">
+                        {effectiveness.pct == null ? (
+                          <div className="flex h-8 items-center justify-center rounded-md bg-slate-100 px-2">
+                            <p className="text-center text-[11px] font-medium italic text-slate-500">
+                              {INSUFFICIENT_DATA_LABEL}
+                            </p>
+                          </div>
+                        ) : (
+                          <>
+                            <div className="flex h-3 overflow-hidden rounded-sm bg-slate-100">
+                              <div
+                                className="h-full transition-all"
+                                style={{
+                                  width: `${effectiveness.pct}%`,
+                                  background: "#16A34A",
+                                }}
+                                title={`Helpful: ${effectiveness.helpful.toLocaleString()}`}
+                              />
+                              <div
+                                className="h-full transition-all"
+                                style={{
+                                  width: `${100 - effectiveness.pct}%`,
+                                  background: "#f87171",
+                                }}
+                                title={`Not Helpful: ${effectiveness.notHelpful.toLocaleString()}`}
+                              />
+                            </div>
+                            <div className="grid grid-cols-3 items-center gap-1 text-[10px] text-slate-500">
+                              <span className="inline-flex items-center gap-1 justify-self-start">
+                                <span
+                                  className="h-2 w-2 rounded-sm"
+                                  style={{ background: "#16A34A" }}
+                                />
+                                Helpful{" "}
+                                <span className="font-semibold text-slate-700">
+                                  {effectiveness.helpful.toLocaleString()}
+                                </span>
+                              </span>
+                              <span className="justify-self-center text-[11px] font-semibold text-slate-800">
+                                {`${effectiveness.pct}%`}
+                              </span>
+                              <span className="inline-flex items-center gap-1 justify-self-end">
+                                <span
+                                  className="h-2 w-2 rounded-sm"
+                                  style={{ background: "#f87171" }}
+                                />
+                                Not Helpful{" "}
+                                <span className="font-semibold text-slate-700">
+                                  {effectiveness.notHelpful.toLocaleString()}
+                                </span>
+                              </span>
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    </Panel>
+
+                    <Panel
+                      label="Star Rating"
+                      info={CHART_INFO.starRatingCount}
+                      className="col-span-1 min-h-[5.5rem]"
+                      titleClassName="text-[10px]"
+                      headerClassName="!pb-1 !pt-2"
+                      contentClassName="!pb-2"
+                      exportAttr="star-rating-count"
+                    >
+                      <div className="flex h-full flex-col items-center justify-center gap-0.5">
+                        {starRatingCount > 0 ? (
+                          <>
+                            <p className="text-center text-lg font-bold tabular-nums leading-none text-slate-800">
+                              {starRatingCount.toLocaleString()}
+                            </p>
+                            <p className="text-center text-[9px] font-medium text-slate-500">
+                              ratings
+                            </p>
+                          </>
+                        ) : (
+                          <p className="text-center text-[11px] font-medium italic text-slate-500">
+                            {INSUFFICIENT_DATA_LABEL}
+                          </p>
+                        )}
+                      </div>
+                    </Panel>
+                  </div>
+                ) : null}
               </div>
             </div>
           )}
 
-          {/* Bottom: Highlights — full width under charts; editor opens inline on Edit */}
-          <div className="w-full" data-export-bottom-row>
-            <Panel
-              label="Highlights"
-              info={CHART_INFO.highlights}
-              className="min-h-[7rem] w-full"
-              exportAttr="bottom-panel"
-              hideHeaderOnExport
-              headerAction={
-                !highlightsEditing ? (
-                  <div data-export-ignore="true">
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      onClick={openHighlightsEditor}
-                      className="!h-7 !px-2 !text-[10px]"
-                    >
-                      Edit
-                    </Button>
-                  </div>
-                ) : null
-              }
-            >
-              {highlightsEditing ? (
-                <div className="flex h-full min-h-0 flex-col gap-2">
-                  <div
-                    className="flex flex-wrap items-center gap-1.5 rounded-md border border-slate-200 bg-slate-50 p-1.5"
-                    data-export-ignore="true"
-                  >
-                    {HIGHLIGHTS_FORMAT_ACTIONS.map((action) => {
-                      const pressed =
-                        (action.label === "B" && highlightsToolbar.bold) ||
-                        (action.label === "I" && highlightsToolbar.italic) ||
-                        (action.label === "U" && highlightsToolbar.underline) ||
-                        (action.label === "H" && highlightsToolbar.heading);
-                      return (
-                        <button
-                          key={action.title}
-                          type="button"
-                          title={action.title}
-                          aria-pressed={pressed}
-                          className={`rounded border px-2 py-1 text-[11px] font-semibold hover:bg-sky-50 ${
-                            pressed
-                              ? "border-sky-400 bg-sky-100 text-sky-800"
-                              : "border-slate-200 bg-white text-slate-700"
-                          } ${
-                            action.label === "B"
-                              ? "font-bold"
-                              : action.label === "I"
-                                ? "italic"
-                                : action.label === "U"
-                                  ? "underline"
-                                  : ""
-                          }`}
-                          onMouseDown={(e) => {
-                            e.preventDefault();
-                            highlightsEditorRef.current?.focus();
-                            action.run();
-                            saveHighlightsSelection();
-                          }}
-                        >
-                          {action.label}
-                        </button>
-                      );
-                    })}
-                    <label className="inline-flex items-center gap-1 text-[10px] font-medium text-slate-600">
-                      Color
-                      <input
-                        type="color"
-                        value={highlightsToolbar.color}
-                        title="Font color"
-                        className="h-7 w-8 cursor-pointer rounded border border-slate-200 bg-white p-0.5"
-                        onMouseDown={(e) => e.preventDefault()}
-                        onChange={(e) => {
-                          const value = e.target.value;
-                          highlightsEditorRef.current?.focus();
-                          runHighlightsFormat("foreColor", value);
-                          setHighlightsToolbar((prev) => ({ ...prev, color: value }));
-                          saveHighlightsSelection();
-                        }}
-                      />
-                    </label>
-                    <label className="inline-flex items-center gap-1 text-[10px] font-medium text-slate-600">
-                      Highlight
-                      <input
-                        type="color"
-                        value={highlightsToolbar.highlight}
-                        title="Highlight color"
-                        className="h-7 w-8 cursor-pointer rounded border border-slate-200 bg-white p-0.5"
-                        onMouseDown={(e) => e.preventDefault()}
-                        onChange={(e) => {
-                          const value = e.target.value;
-                          highlightsEditorRef.current?.focus();
-                          if (!document.execCommand("hiliteColor", false, value)) {
-                            runHighlightsFormat("backColor", value);
-                          }
-                          setHighlightsToolbar((prev) => ({ ...prev, highlight: value }));
-                          saveHighlightsSelection();
-                        }}
-                      />
-                    </label>
-                    <label className="inline-flex items-center gap-1 text-[10px] font-medium text-slate-600">
-                      Size
-                      <select
-                        className={HIGHLIGHTS_TOOLBAR_SELECT_CLASS}
-                        value={highlightsToolbar.fontSize}
-                        title="Font size"
-                        onMouseDown={() => saveHighlightsSelection()}
-                        onChange={(e) => {
-                          const value = e.target.value;
-                          if (!value) return;
-                          applyHighlightsFontSize(
-                            highlightsEditorRef.current,
-                            value,
-                            highlightsSavedRangeRef.current,
-                          );
-                          setHighlightsToolbar((prev) => ({ ...prev, fontSize: value }));
-                          saveHighlightsSelection();
-                        }}
-                      >
-                        {HIGHLIGHTS_FONT_SIZES.map((opt) => (
-                          <option key={opt.value} value={opt.value}>
-                            {opt.label}px
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    <label className="inline-flex items-center gap-1 text-[10px] font-medium text-slate-600">
-                      Line
-                      <select
-                        className={HIGHLIGHTS_TOOLBAR_SELECT_CLASS}
-                        value={highlightsToolbar.lineHeight}
-                        title="Line height"
-                        onMouseDown={() => saveHighlightsSelection()}
-                        onChange={(e) => {
-                          const value = e.target.value;
-                          if (!value) return;
-                          applyHighlightsInlineStyle(
-                            highlightsEditorRef.current,
-                            { "line-height": value },
-                            highlightsSavedRangeRef.current,
-                          );
-                          setHighlightsToolbar((prev) => ({ ...prev, lineHeight: value }));
-                          saveHighlightsSelection();
-                        }}
-                      >
-                        {HIGHLIGHTS_LINE_HEIGHTS.map((opt) => (
-                          <option key={opt.value} value={opt.value}>
-                            {opt.label}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    <div className="ml-0.5 inline-flex items-center gap-1 border-l border-slate-200 pl-2">
-                      <span className="text-[10px] font-medium text-slate-600">Cols</span>
-                      {HIGHLIGHTS_COLUMN_OPTIONS.map((option) => (
-                        <button
-                          key={option.cols}
-                          type="button"
-                          title={option.title}
-                          aria-pressed={highlightsColumns === option.cols}
-                          className={`min-w-7 rounded border px-2 py-1 text-[11px] font-semibold ${
-                            highlightsColumns === option.cols
-                              ? "border-sky-400 bg-sky-100 text-sky-800"
-                              : "border-slate-200 bg-white text-slate-700 hover:bg-sky-50"
-                          }`}
-                          onMouseDown={(e) => {
-                            e.preventDefault();
-                            highlightsEditorRef.current?.focus();
-                            setHighlightsColumns(option.cols);
-                          }}
-                        >
-                          {option.label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                  <div
-                    ref={highlightsEditorRef}
-                    contentEditable
-                    suppressContentEditableWarning
-                    role="textbox"
-                    aria-multiline="true"
-                    aria-label="Highlights editor"
-                    className={`min-h-[8rem] flex-1 overflow-y-auto rounded-md border border-slate-200 px-3 py-2 text-slate-800 outline-none focus:border-sky-400 focus:ring-2 focus:ring-sky-200 empty:before:pointer-events-none empty:before:text-slate-400 empty:before:content-[attr(data-placeholder)] ${HIGHLIGHTS_CONTENT_CLASS}`}
-                    onMouseUp={saveHighlightsSelection}
-                    onKeyUp={saveHighlightsSelection}
-                    style={
-                      highlightsColumns > 1
-                        ? {
-                            columnCount: highlightsColumns,
-                            columnGap: "1.25rem",
-                            columnFill: "balance",
-                          }
-                        : undefined
-                    }
-                    data-placeholder="Write highlights for this report…"
-                  />
-                  <div
-                    className="flex items-center justify-between gap-2"
-                    data-export-ignore="true"
-                  >
-                    <p className="text-[10px] text-slate-400">
-                      Session only — included in PDF export, not saved to the database.
-                    </p>
-                    <div className="flex gap-2">
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        onClick={cancelHighlightsEdit}
-                        className="!h-7 !px-2 !text-[10px]"
-                      >
-                        Cancel
-                      </Button>
-                      <Button
-                        type="button"
-                        size="sm"
-                        onClick={saveHighlights}
-                        className="!h-7 !px-2 !text-[10px]"
-                      >
-                        Save
-                      </Button>
-                    </div>
-                  </div>
-                </div>
-              ) : highlightsHtml ? (
-                <div
-                  className={`highlights-content ${HIGHLIGHTS_CONTENT_CLASS}`}
-                  dangerouslySetInnerHTML={{ __html: highlightsHtml }}
-                />
-              ) : (
-                <p className="py-8 text-center text-xs text-slate-400">
-                  No highlights yet. Press Edit to add notes for this view and export.
-                </p>
-              )}
-            </Panel>
+          {/* Bottom: Highlights — Type 4 gets a second editable section under the first */}
+          <div className="flex w-full flex-col gap-1.5" data-export-bottom-row>
+            <EditableHighlightsPanel highlightsPage={isType4 ? 1 : undefined} />
+            {isType4 ? <EditableHighlightsPanel label="Highlights" highlightsPage={2} /> : null}
           </div>
         </div>
       </div>
