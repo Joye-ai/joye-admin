@@ -514,6 +514,8 @@ type Props = {
   year: number;
   months: number[];
   platformName: string;
+  /** Tenant label for export filename (org name, All, or N_Tenants). */
+  tenantName?: string;
   wellbeingRows: DashboardWellbeingRow[];
   categoryRows: DashboardCategoryRow[];
   featureRows: DashboardFeatureRow[];
@@ -532,6 +534,34 @@ type Props = {
   /** Selected office location filter values (empty = all). */
   selectedLocations?: string[];
 };
+
+/** Filename-safe token: letters/digits only, underscores between words. */
+function sanitizeExportToken(value: string, fallback: string): string {
+  const cleaned = String(value || "")
+    .replace(/\(Inactive\)/gi, "")
+    .replace(/[^A-Za-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "");
+  return cleaned || fallback;
+}
+
+/**
+ * Export name: Joye_WI_{Platform}_{Tenant}_{YYYY}_{Mon}_{DD}_{HH}_{mm}
+ * Example: Joye_WI_Visit_Wipro_2026_Oct_26_12_15
+ */
+function buildWellbeingDashboardExportName(
+  platformName: string,
+  tenantName: string,
+  at = new Date(),
+): string {
+  const platform = sanitizeExportToken(platformName, "Platform");
+  const tenant = sanitizeExportToken(tenantName, "Tenant");
+  const yyyy = String(at.getFullYear());
+  const mon = MONTH_SHORT[at.getMonth()] || "Mon";
+  const dd = String(at.getDate()).padStart(2, "0");
+  const hh = String(at.getHours()).padStart(2, "0");
+  const mm = String(at.getMinutes()).padStart(2, "0");
+  return `Joye_WI_${platform}_${tenant}_${yyyy}_${mon}_${dd}_${hh}_${mm}.pdf`;
+}
 
 function formatMonthsTenure(year: number, months: number[]): string {
   const sorted = [...months].map(Number).sort((a, b) => a - b);
@@ -1794,6 +1824,7 @@ export function WellbeingDashboard({
   year,
   months,
   platformName,
+  tenantName = "Tenant",
   wellbeingRows,
   categoryRows,
   featureRows,
@@ -2877,8 +2908,7 @@ export function WellbeingDashboard({
           pdf.addImage(pageDataUrl, "JPEG", 0, 0, pageWmm, pageHmm, undefined, "FAST");
         }
 
-        const stamp = new Date().toISOString().slice(0, 10);
-        pdf.save(`wellbeing-dashboard-${year}-${latestLabel}-${stamp}.pdf`);
+        pdf.save(buildWellbeingDashboardExportName(platformName, tenantName));
       } finally {
         // Reverse so later page-loop tweaks cannot stick if anything was snapshotted twice.
         for (let i = restoreChildren.length - 1; i >= 0; i--) {
@@ -2903,7 +2933,7 @@ export function WellbeingDashboard({
       // Drop export column layout after styles are restored so the web UI does not keep PDF flex/heights.
       setExportingDashboard(false);
     }
-  }, [exportingDashboard, year, latestLabel]);
+  }, [exportingDashboard, year, latestLabel, platformName, tenantName]);
 
   return (
     <div className="space-y-3 rounded-lg border border-slate-200 bg-slate-50/80 p-3 md:p-4">
