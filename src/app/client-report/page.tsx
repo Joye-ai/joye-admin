@@ -855,6 +855,14 @@ export default function WellbeingAnalyticsPage() {
     [organisationOptions, tenantIds],
   );
 
+  const exportTenantLabel = useMemo(() => {
+    if (selectedOrgs.length === 1) return selectedOrgs[0].name;
+    const selectable = organisationOptions.filter((org) => org.tId && !org.inactive);
+    if (selectedOrgs.length > 1 && selectedOrgs.length === selectable.length) return "All";
+    if (selectedOrgs.length > 1) return `${selectedOrgs.length}_Tenants`;
+    return "Tenant";
+  }, [selectedOrgs, organisationOptions]);
+
   const orgNameByTid = useMemo(() => {
     const map = new Map<string, string>();
     for (const org of organisationOptions) {
@@ -1341,10 +1349,32 @@ export default function WellbeingAnalyticsPage() {
   }, [categoryTableRows]);
 
   const getWellbeingMonthlyExcelPayload = useCallback((): WellbeingMonthlyExcelInput => {
-    const stamp = new Date().toISOString().slice(0, 10);
+    const now = new Date();
+    const monthShort = [
+      "Jan",
+      "Feb",
+      "Mar",
+      "Apr",
+      "May",
+      "Jun",
+      "Jul",
+      "Aug",
+      "Sep",
+      "Oct",
+      "Nov",
+      "Dec",
+    ];
+    const sanitize = (value: string, fallback: string) =>
+      String(value || "")
+        .replace(/\(Inactive\)/gi, "")
+        .replace(/[^A-Za-z0-9]+/g, "_")
+        .replace(/^_+|_+$/g, "") || fallback;
+    const platformLabel =
+      platformOptions.find((p) => p.key === platform)?.name || platform || "Platform";
+    const fileName = `Joye_WI_${sanitize(platformLabel, "Platform")}_${sanitize(exportTenantLabel, "Tenant")}_${now.getFullYear()}_${monthShort[now.getMonth()]}_${String(now.getDate()).padStart(2, "0")}_${String(now.getHours()).padStart(2, "0")}_${String(now.getMinutes()).padStart(2, "0")}.xlsx`;
     const hasEmotionalHealth = driverTableRows.length > 0 || categoryTableRows.length > 0;
     return {
-      fileName: `org-monthly-${platform || "export"}-${year || currentYear}-${stamp}.xlsx`,
+      fileName,
       rows: tableRows.map((row) => ({
         orgName: row.orgName,
         tId: row.tId,
@@ -1399,6 +1429,8 @@ export default function WellbeingAnalyticsPage() {
     };
   }, [
     platform,
+    platformOptions,
+    exportTenantLabel,
     year,
     tableRows,
     wellbeingTableTotals,
@@ -2140,6 +2172,7 @@ export default function WellbeingAnalyticsPage() {
             year={Number(year) || currentYear}
             months={months.map(Number)}
             platformName={platformOptions.find((p) => p.key === platform)?.name || platform}
+            tenantName={exportTenantLabel}
             wellbeingRows={rows}
             categoryRows={categoryRows}
             featureRows={featureUsageRows}
